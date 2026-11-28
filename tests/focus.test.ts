@@ -75,6 +75,7 @@ function makeBot(options: {
   display: string;
   username: string;
   botId: string;
+  peerIds?: string;
   transcript: MemoryTranscript | null;
   idBase: number;
   window?: string;
@@ -93,6 +94,7 @@ function makeBot(options: {
       BOT_DISPLAY_NAME: options.display,
       TELEGRAM_BOT_USERNAME: options.username,
       TELEGRAM_BOT_ID: options.botId,
+      PEER_BOT_IDS: options.peerIds ?? "",
       FOCUS_WINDOW_SECONDS: options.window ?? "600",
       CONTEXT_LIMIT: "20",
     }),
@@ -107,15 +109,15 @@ function cast(shared: MemoryTranscript | null, sharedFlag = true) {
   return {
     helen: makeBot({
       names: "Хелен", peers: "Эмбер,Лиана", peerBots: "Embergrog_bot,Lianagrog_bot", display: "Хелен",
-      username: "helengrog_bot", botId: "999", transcript: shared, idBase: 2100, shared: sharedFlag,
+      username: "helengrog_bot", botId: "999", peerIds: "1001,1002", transcript: shared, idBase: 2100, shared: sharedFlag,
     }),
     ember: makeBot({
       names: "Эмбер", peers: "Хелен,Лиана", peerBots: "helengrog_bot,Lianagrog_bot", display: "Эмбер",
-      username: "Embergrog_bot", botId: "1001", transcript: shared, idBase: 3100, shared: sharedFlag,
+      username: "Embergrog_bot", botId: "1001", peerIds: "999,1002", transcript: shared, idBase: 3100, shared: sharedFlag,
     }),
     liana: makeBot({
       names: "Лиана", peers: "Хелен,Эмбер", peerBots: "helengrog_bot,Embergrog_bot", display: "Лиана",
-      username: "Lianagrog_bot", botId: "1002", transcript: shared, idBase: 4100, shared: sharedFlag,
+      username: "Lianagrog_bot", botId: "1002", peerIds: "999,1001", transcript: shared, idBase: 4100, shared: sharedFlag,
     }),
   };
 }
@@ -348,6 +350,67 @@ describe("owner focus", () => {
       expect(hows(bots.helen)).toEqual([]);
       expect(hows(bots.liana)).toEqual([]);
       expect(hows(bots.ember)).toEqual(["reply"]);
+    });
+
+    it("stays silent for the others when Telegram omits is_bot on the parent", async () => {
+      const bots = cast(new MemoryTranscript());
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("Пришли последнюю версию", 1, T0, {
+        text: "Пришли последнюю версию",
+        replyTo: { message_id: 90, text: "готово", chat: { id: -500, type: "supergroup" }, from: { id: 1001, username: "Embergrog_bot" } },
+      }));
+      expect(hows(bots.ember)).toEqual(["reply"]);
+      expect(hows(bots.helen)).toEqual([]);
+      expect(hows(bots.liana)).toEqual([]);
+      expect(bots.helen.logs.some((log) => log.reason === "addressed_elsewhere")).toBe(true);
+    });
+
+    it("recognises a peer by PEER_BOT_IDS when the parent has neither is_bot nor a username", async () => {
+      const bots = cast(new MemoryTranscript());
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("Пришли последнюю версию", 1, T0, {
+        text: "Пришли последнюю версию",
+        replyTo: { message_id: 90, text: "готово", chat: { id: -500, type: "supergroup" }, from: { id: 1001 } },
+      }));
+      expect(hows(bots.ember)).toEqual(["reply"]);
+      expect(hows(bots.helen)).toEqual([]);
+      expect(hows(bots.liana)).toEqual([]);
+    });
+
+    it("uses the shared transcript when the parent only carries a message id, including after an ambient burst", async () => {
+      const bots = cast(new MemoryTranscript());
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("привет", 1, T0));
+      expect(hows(bots.helen)).toEqual(["ambient"]);
+      expect(hows(bots.ember)).toEqual(["ambient"]);
+      expect(hows(bots.liana)).toEqual(["ambient"]);
+      const emberReply = await send(bots.ember.deps, wakes(bots.ember.calls).at(-1)?.reply.token ?? "", "Готово по презе.");
+      const body = await emberReply.json() as { message_ids?: number[] };
+      const emberMessageId = body.message_ids?.[0];
+      expect(emberMessageId).toEqual(expect.any(Number));
+      await send(bots.helen.deps, wakes(bots.helen.calls).at(-1)?.reply.token ?? "", "Я тоже тут.");
+      await send(bots.liana.deps, wakes(bots.liana.calls).at(-1)?.reply.token ?? "", "И я.");
+
+      await deliver(all, ownerUpdate("давай доработаем", 2, T0 + 40, {
+        text: "давай доработаем",
+        replyTo: { message_id: emberMessageId, chat: { id: -500, type: "supergroup" } },
+      }));
+      expect(hows(bots.ember)).toEqual(["ambient", "reply"]);
+      expect(hows(bots.helen)).toEqual(["ambient"]);
+      expect(hows(bots.liana)).toEqual(["ambient"]);
+      expect(bots.helen.logs.some((log) => log.reason === "addressed_elsewhere")).toBe(true);
+    });
+
+    it("still wakes this bot when the reply-to-peer text names it directly", async () => {
+      const bots = cast(new MemoryTranscript());
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("Хелен, глянь тоже", 1, T0, {
+        text: "Хелен, глянь тоже",
+        replyTo: { message_id: 90, text: "готово", chat: { id: -500, type: "supergroup" }, from: { id: 1001, username: "Embergrog_bot" } },
+      }));
+      expect(hows(bots.helen)).toEqual(["name"]);
+      expect(hows(bots.ember)).toEqual(["reply"]);
+      expect(hows(bots.liana)).toEqual([]);
     });
 
     it("lets a group wake word override the reply target", async () => {

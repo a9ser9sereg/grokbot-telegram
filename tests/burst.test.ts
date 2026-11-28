@@ -79,6 +79,7 @@ function makeBot(clock: Clock, transcript: MemoryTranscript | null, who: "helen"
       BOT_DISPLAY_NAME: cast.names,
       TELEGRAM_BOT_USERNAME: cast.username,
       TELEGRAM_BOT_ID: cast.botId,
+      PEER_BOT_IDS: { helen: "1001,1002", ember: "999,1002", liana: "999,1001" }[who],
       FOCUS_WINDOW_SECONDS: "600",
       CONTEXT_LIMIT: "20",
       ...extra,
@@ -183,6 +184,38 @@ describe("owner bursts", () => {
     expect(wake?.batch?.messages[0]?.forward_origin).toBeNull();
     expect(wake?.batch?.messages[0]?.reply_to_message_id).toBe(5);
     expect(Object.keys(wake ?? {}).indexOf("reply")).toBe(1);
+  });
+
+  it("a reply to Ember that omitted is_bot, then forwards, wakes only Ember", async () => {
+    const clock = makeClock();
+    const bots = trio(clock);
+    const all = [bots.helen, bots.ember, bots.liana];
+    // Same shape as the 20:21 incident: an earlier ambient line woke everyone, then a reply to Ember.
+    await post(all, typed("привет", 1, clock));
+    await settle(all, clock);
+    const emberToken = wakes(bots.ember)[0]?.reply.token ?? "";
+    const sent = await handleRequest(new Request("https://bridge.example/send", {
+      method: "POST",
+      headers: { authorization: `Bearer ${emberToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: "-500", text: "Готово по презе.", final: true }),
+    }), bots.ember.deps);
+    const body = await sent.json() as { message_ids?: number[] };
+    await settle(all, clock);
+    const emberMessageId = body.message_ids?.[0] ?? 0;
+    clock.now += 30_000;
+    await post(all, typed("давай доработаем", 2, clock, {
+      text: "давай доработаем",
+      replyTo: { message_id: emberMessageId, chat: { id: -500, type: "supergroup" }, from: { id: 1001, username: "Embergrog_bot" } },
+    }));
+    for (let i = 3; i <= 5; i += 1) {
+      clock.now += 500;
+      await post(all, forwarded(`файл ${i}`, i, clock));
+    }
+    await settle(all, clock);
+    expect(wakes(bots.ember).map((wake) => wake.addressed_how)).toEqual(["ambient", "reply"]);
+    expect(wakes(bots.ember)[1]?.batch?.size).toBe(4);
+    expect(wakes(bots.helen).map((wake) => wake.addressed_how)).toEqual(["ambient"]);
+    expect(wakes(bots.liana).map((wake) => wake.addressed_how)).toEqual(["ambient"]);
   });
 
   it("a burst with no address wakes each bridge once, not once per message", async () => {
