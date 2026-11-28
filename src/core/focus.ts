@@ -37,6 +37,7 @@ type FocusConfig = Pick<
   | "wakeNames"
   | "wakeAllNames"
   | "peerWakeNames"
+  | "peerBotUsernames"
   | "wakeOnAnyFrom"
   | "focusWindowSeconds"
   | "botDisplayName"
@@ -110,7 +111,7 @@ function addressOf(entry: TranscriptEntry, config: FocusConfig): "all" | "self" 
   const names = mentionedUsernames(entry.text);
   const ours = config.telegramBotUsername.toLowerCase();
   const mentionedUs = Boolean(ours && names.includes(ours));
-  const mentionedOther = names.some((name) => name !== ours);
+  const mentionedOther = names.some((name) => name !== ours && config.peerBotUsernames.has(name));
   const replySelf = replyCueIsSelf(entry, config);
   const replyOther = replyCueIsOther(entry, config);
   if (ownName || mentionedUs || replySelf) return "self";
@@ -132,7 +133,7 @@ function replyCueIsOther(entry: TranscriptEntry, config: FocusConfig): boolean {
 function directedElsewhere(message: TelegramMessage, config: FocusConfig): boolean {
   const text = messageText(message);
   if (textHasWakeName(text, config.peerWakeNames)) return true;
-  if (mentionsOtherBot(text, config.telegramBotUsername)) return true;
+  if (mentionsOtherBot(text, config.peerBotUsernames)) return true;
   return isReplyToOtherBot(message, config);
 }
 

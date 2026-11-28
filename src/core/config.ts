@@ -21,6 +21,8 @@ export interface Config {
   wakeAllNames: WakeNames;
   /** Other bots' names. A match means this message is for someone else. */
   peerWakeNames: WakeNames;
+  /** Other bots' Telegram usernames, without @, lowercased. Only these @mentions count as another bot. */
+  peerBotUsernames: ReadonlySet<string>;
   /** Telegram user ids whose group messages wake bots even with no explicit address. */
   wakeOnAnyFrom: ReadonlySet<string>;
   /** How long a one-bot conversation stays the focus. Seconds. */
@@ -163,6 +165,27 @@ export function normalizePublicBaseUrl(raw: string): string {
   return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
 }
 
+/** Comma-separated Telegram usernames. A leading @ is ignored. Invalid tokens are skipped. */
+export function parseBotUsernames(raw: string, problems: string[], problemKey: string): ReadonlySet<string> {
+  const names = new Set<string>();
+  if (!raw.trim()) return names;
+  let invalid = false;
+  let count = 0;
+  for (const part of raw.split(",")) {
+    const token = part.trim().replace(/^@/, "");
+    if (!token) continue;
+    count += 1;
+    if (count > 32 || !/^[A-Za-z0-9_]{1,32}$/.test(token)) {
+      invalid = true;
+      if (count > 32) break;
+      continue;
+    }
+    names.add(token.toLowerCase());
+  }
+  if (invalid) problems.push(problemKey);
+  return names;
+}
+
 export function parseCommandList(raw: string): string[] {
   const names: string[] = [];
   const source = raw.trim() ? raw : DEFAULT_WAKE_COMMANDS.join(",");
@@ -213,6 +236,7 @@ export function loadConfig(env: EnvSource): Config {
   const wakeNames = parseWakeNames(readString(env, "WAKE_NAMES"), problems, "WAKE_NAMES");
   const wakeAllNames = parseWakeNames(readString(env, "WAKE_ALL_NAMES"), problems, "WAKE_ALL_NAMES");
   const peerWakeNames = parseWakeNames(readString(env, "PEER_WAKE_NAMES"), problems, "PEER_WAKE_NAMES");
+  const peerBotUsernames = parseBotUsernames(readString(env, "PEER_BOT_USERNAMES"), problems, "PEER_BOT_USERNAMES");
   const rejectedAmbient: string[] = [];
   const wakeOnAnyFrom = new Set(parseIdList(readString(env, "WAKE_ON_ANY_FROM"), rejectedAmbient));
   if (rejectedAmbient.length > 0) problems.push("WAKE_ON_ANY_FROM");
@@ -232,6 +256,7 @@ export function loadConfig(env: EnvSource): Config {
     wakeNames,
     wakeAllNames,
     peerWakeNames,
+    peerBotUsernames,
     wakeOnAnyFrom,
     focusWindowSeconds: readBoundedInt(env, "FOCUS_WINDOW_SECONDS", 600, 0, 7 * 24 * 3600),
     botDisplayName: cleanLabel(readString(env, "BOT_DISPLAY_NAME")) ?? "",

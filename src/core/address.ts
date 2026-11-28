@@ -78,16 +78,20 @@ export function mentionsBot(
   return pattern.test(text);
 }
 
-/** @usernames in the text, without the @, lowercased. */
+/**
+ * @usernames that stand on their own, lowercased.
+ * The character before @ must be the start of the text or not a letter, number,
+ * or underscore, so user@yandex.ru is an email and not a mention.
+ */
 export function mentionedUsernames(text: string): string[] {
-  const found = text.match(/@[A-Za-z0-9_]{1,32}/g) ?? [];
-  return found.map((token) => token.slice(1).toLowerCase());
+  const found = text.matchAll(/(?:^|[^\p{L}\p{N}_])@([A-Za-z0-9_]{1,32})(?![A-Za-z0-9_])/gu);
+  return [...found].map((match) => (match[1] ?? "").toLowerCase()).filter((name) => name.length > 0);
 }
 
-/** A mention of some bot other than this one. */
-export function mentionsOtherBot(text: string, botUsername: string): boolean {
-  const ours = botUsername.toLowerCase();
-  return mentionedUsernames(text).some((name) => name !== ours);
+/** A mention of a username in `peerUsernames`. Emails and other @handles do not count. */
+export function mentionsOtherBot(text: string, peerUsernames: ReadonlySet<string>): boolean {
+  if (peerUsernames.size === 0) return false;
+  return mentionedUsernames(text).some((name) => peerUsernames.has(name));
 }
 
 /** Reply target when the parent was sent by a bot. */

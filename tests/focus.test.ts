@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { handleRequest } from "../src/core/handler.js";
+import { mentionedUsernames, mentionsOtherBot } from "../src/core/address.js";
 import { conversationFocus } from "../src/core/focus.js";
 import { loadConfig } from "../src/core/config.js";
 import { scopeKey } from "../src/core/store.js";
@@ -70,6 +71,7 @@ interface BotApp {
 function makeBot(options: {
   names: string;
   peers: string;
+  peerBots: string;
   display: string;
   username: string;
   botId: string;
@@ -86,6 +88,7 @@ function makeBot(options: {
       WAKE_ON_ANY_FROM: String(OWNER),
       WAKE_NAMES: options.names,
       PEER_WAKE_NAMES: options.peers,
+      PEER_BOT_USERNAMES: options.peerBots,
       WAKE_ALL_NAMES: "все,девочки",
       BOT_DISPLAY_NAME: options.display,
       TELEGRAM_BOT_USERNAME: options.username,
@@ -103,15 +106,15 @@ function makeBot(options: {
 function cast(shared: MemoryTranscript | null, sharedFlag = true) {
   return {
     helen: makeBot({
-      names: "Хелен", peers: "Эмбер,Лиана", display: "Хелен",
+      names: "Хелен", peers: "Эмбер,Лиана", peerBots: "Embergrog_bot,Lianagrog_bot", display: "Хелен",
       username: "helengrog_bot", botId: "999", transcript: shared, idBase: 2100, shared: sharedFlag,
     }),
     ember: makeBot({
-      names: "Эмбер", peers: "Хелен,Лиана", display: "Эмбер",
+      names: "Эмбер", peers: "Хелен,Лиана", peerBots: "helengrog_bot,Lianagrog_bot", display: "Эмбер",
       username: "Embergrog_bot", botId: "1001", transcript: shared, idBase: 3100, shared: sharedFlag,
     }),
     liana: makeBot({
-      names: "Лиана", peers: "Хелен,Эмбер", display: "Лиана",
+      names: "Лиана", peers: "Хелен,Эмбер", peerBots: "helengrog_bot,Embergrog_bot", display: "Лиана",
       username: "Lianagrog_bot", botId: "1002", transcript: shared, idBase: 4100, shared: sharedFlag,
     }),
   };
@@ -210,6 +213,75 @@ describe("owner focus", () => {
     await deliver(all, ownerUpdate("ну?", 5, T0 + 60));
     expect(hows(bots.ember)).toEqual(["ambient", "mention", "ambient"]);
     expect(hows(bots.helen)).toEqual(["ambient", "name", "ambient"]);
+  });
+
+  it("keeps focus through an email or a human @mention, and moves it for a peer bot", async () => {
+    const peers = new Set(["embergrog_bot", "lianagrog_bot"]);
+    expect(mentionedUsernames("пиши на user@yandex.ru и user@Embergrog_bot")).toEqual([]);
+    expect(mentionedUsernames("спроси @ivan и @Embergrog_bot")).toEqual(["ivan", "embergrog_bot"]);
+    expect(mentionsOtherBot("user@yandex.ru", peers)).toBe(false);
+    expect(mentionsOtherBot("user@Embergrog_bot", peers)).toBe(false);
+    expect(mentionsOtherBot("@ivan", peers)).toBe(false);
+    expect(mentionsOtherBot("@Embergrog_bot", peers)).toBe(true);
+
+    const bots = cast(new MemoryTranscript());
+    const all = [bots.helen, bots.ember, bots.liana];
+    await deliver(all, ownerUpdate("Хелен", 1, T0));
+    await deliver(all, ownerUpdate("пиши на user@yandex.ru и user@Embergrog_bot", 2, T0 + 10));
+    expect(hows(bots.helen)).toEqual(["name", "ambient"]);
+    expect(hows(bots.ember)).toEqual([]);
+    expect(hows(bots.liana)).toEqual([]);
+
+    await send(bots.helen.deps, wakes(bots.helen.calls).at(-1)?.reply.token ?? "", "записала");
+    await deliver(all, ownerUpdate("спроси @ivan", 3, T0 + 20));
+    expect(hows(bots.helen)).toEqual(["name", "ambient", "ambient"]);
+    expect(hows(bots.ember)).toEqual([]);
+    expect(hows(bots.liana)).toEqual([]);
+
+    const mention = "@Embergrog_bot";
+    await deliver(all, ownerUpdate(mention, 4, T0 + 30, {
+      text: mention,
+      entities: [{ type: "mention", offset: 0, length: mention.length }],
+    }));
+    expect(hows(bots.ember)).toEqual(["mention"]);
+    expect(hows(bots.helen)).toEqual(["name", "ambient", "ambient"]);
+    expect(hows(bots.liana)).toEqual([]);
+  });
+
+  it("follows a reply to this bot, then a reply to a peer", async () => {
+    const bots = cast(new MemoryTranscript());
+    const all = [bots.helen, bots.ember, bots.liana];
+    await deliver(all, ownerUpdate("Хелен", 1, T0));
+    const toHelen = {
+      message_id: 80,
+      text: "слушаю",
+      chat: { id: -500, type: "supergroup" },
+      from: { id: 999, is_bot: true, username: "helengrog_bot" },
+    };
+    await deliver(all, ownerUpdate("да", 2, T0 + 10, { text: "да", replyTo: toHelen }));
+    expect(hows(bots.helen)).toEqual(["name", "reply"]);
+    expect(hows(bots.ember)).toEqual([]);
+    expect(hows(bots.liana)).toEqual([]);
+
+    await deliver(all, ownerUpdate("и ещё", 3, T0 + 20));
+    expect(hows(bots.helen)).toEqual(["name", "reply", "ambient"]);
+    expect(hows(bots.ember)).toEqual([]);
+
+    const toEmber = {
+      message_id: 81,
+      text: "я",
+      chat: { id: -500, type: "supergroup" },
+      from: { id: 1001, is_bot: true, username: "Embergrog_bot" },
+    };
+    await deliver(all, ownerUpdate("вот это", 4, T0 + 30, { text: "вот это", replyTo: toEmber }));
+    expect(hows(bots.ember)).toEqual(["reply"]);
+    expect(hows(bots.helen)).toEqual(["name", "reply", "ambient"]);
+    expect(hows(bots.liana)).toEqual([]);
+
+    await deliver(all, ownerUpdate("ну?", 5, T0 + 40));
+    expect(hows(bots.ember)).toEqual(["reply", "ambient"]);
+    expect(hows(bots.helen)).toEqual(["name", "reply", "ambient"]);
+    expect(hows(bots.liana)).toEqual([]);
   });
 
   it("wakes everyone on a group wake word and clears focus", async () => {

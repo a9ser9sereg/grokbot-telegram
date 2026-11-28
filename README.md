@@ -247,7 +247,7 @@ One Telegram group can hold several of these bridges, each with its own bot and 
 
 `WAKE_ON_ANY_FROM` is a comma-separated list of Telegram user ids. In an allowlisted group, a message from one of those people is a wake even when it does not mention a bot, say a name, or reply (`addressed_how` is `ambient`). Everyone else still needs a mention, a command, a reply, or a name.
 
-With the shared transcript, the bridges also keep a conversation focus. Each one reads the history from before the new message and decides on its own, so they agree. Focus is this bot when the owner's previous line named it, mentioned it, or replied to it, or when that line was ambient and only this bot answered, and that was within `FOCUS_WINDOW_SECONDS` (600 by default). An ambient line then wakes only the focus bot. The other two stay silent: no wake, no 👀, no typing. No focus means every bridge wakes. Naming or mentioning another bot, or replying to that bot, wakes that bot and the others stay silent. `PEER_WAKE_NAMES` is how a bridge recognizes the other bots' names. A `WAKE_ALL_NAMES` word wakes every bridge and clears focus. After `FOCUS_WINDOW_SECONDS` the next ambient line wakes everyone again.
+With the shared transcript, the bridges also keep a conversation focus. Each one reads the history from before the new message and decides on its own, so they agree. Focus is this bot when the owner's previous line named it, mentioned it, or replied to it, or when that line was ambient and only this bot answered, and that was within `FOCUS_WINDOW_SECONDS` (600 by default). An ambient line then wakes only the focus bot. The other two stay silent: no wake, no 👀, no typing. No focus means every bridge wakes. Naming another bot, @mentioning a username in `PEER_BOT_USERNAMES`, or replying to that bot wakes that bot and the others stay silent. An email such as `user@yandex.ru`, and an @mention of anyone who is not in that list, do not. The @ has to start the text or follow a non-word character. `PEER_WAKE_NAMES` is how a bridge recognizes the other bots' spoken names. A `WAKE_ALL_NAMES` word wakes every bridge and clears focus. After `FOCUS_WINDOW_SECONDS` the next ambient line wakes everyone again.
 
 Without the shared transcript, `WAKE_ON_ANY_FROM` wakes this bridge on every one of those messages. Focus is not applied, because there is no shared history to agree on.
 
@@ -257,11 +257,11 @@ The transcript object is not a new outbound host. Telegram calls stay on `api.te
 
 Deploy three Workers from this repo, for example `tg-bridge-helen`, `tg-bridge-ember`, and `tg-bridge-liana`. Change `name` in each copy of `wrangler.toml`. Give each its own bot token, webhook secret, reply secret, sender key, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_BOT_ID`, and `BOT_DISPLAY_NAME` (`Хелен`, `Эмбер`, `Лиана`). Give each `WAKE_NAMES` set to its nominative name, `PEER_WAKE_NAMES` set to the other two, the same `WAKE_ALL_NAMES`, `SHARED_TRANSCRIPT=true`, `WAKE_ON_ANY_FROM` set to the owner's user id, and `CONTEXT_LIMIT=20`. For Хелен, Эмбер, and Лиана with owner `452272222` that is:
 
-| Bot | `WAKE_NAMES` | `PEER_WAKE_NAMES` | `BOT_DISPLAY_NAME` | `TELEGRAM_BOT_USERNAME` |
-| --- | --- | --- | --- | --- |
-| Helen | `Хелен` | `Эмбер,Лиана` | `Хелен` | `helengrog_bot` |
-| Ember | `Эмбер` | `Хелен,Лиана` | `Эмбер` | `Embergrog_bot` |
-| Liana | `Лиана` | `Хелен,Эмбер` | `Лиана` | `Lianagrog_bot` |
+| Bot | `WAKE_NAMES` | `PEER_WAKE_NAMES` | `PEER_BOT_USERNAMES` | `BOT_DISPLAY_NAME` | `TELEGRAM_BOT_USERNAME` |
+| --- | --- | --- | --- | --- | --- |
+| Helen | `Хелен` | `Эмбер,Лиана` | `Embergrog_bot,Lianagrog_bot` | `Хелен` | `helengrog_bot` |
+| Ember | `Эмбер` | `Хелен,Лиана` | `helengrog_bot,Lianagrog_bot` | `Эмбер` | `Embergrog_bot` |
+| Liana | `Лиана` | `Хелен,Эмбер` | `helengrog_bot,Embergrog_bot` | `Лиана` | `Lianagrog_bot` |
 
 On all three: `WAKE_ON_ANY_FROM=452272222`, `WAKE_ALL_NAMES=все,девочки,команда`, `FOCUS_WINDOW_SECONDS=600`, `SHARED_TRANSCRIPT=true`, `CONTEXT_LIMIT=20`. Set each `TELEGRAM_BOT_ID` from `getMe` so a reply to that bot is recognized. Allowlist the group on all three. Register each webhook with `npm run set-webhook`.
 
@@ -296,7 +296,8 @@ Messages sent as a chat (anonymous group admins, or posts as a channel) carry `s
 | `WAKE_COMMANDS` | no | Default `/ask,/help`. |
 | `WAKE_NAMES` | no | Comma-separated names that wake this bot in a group. Empty is off. See [Group chats](#group-chats). |
 | `WAKE_ALL_NAMES` | no | Comma-separated words that wake every bridge listing them, and clear conversation focus. Empty is off. |
-| `PEER_WAKE_NAMES` | no | The other bots' names. A match keeps this bridge silent. Empty is off. |
+| `PEER_WAKE_NAMES` | no | The other bots' spoken names. A match keeps this bridge silent. Empty is off. |
+| `PEER_BOT_USERNAMES` | no | The other bots' usernames, without @. Only these @mentions count as another bot. Empty is off. |
 | `WAKE_ON_ANY_FROM` | no | Comma-separated user ids whose group messages wake bots with no explicit address. Empty is off. |
 | `FOCUS_WINDOW_SECONDS` | no | Default `600`. How long a one-bot conversation stays the focus. Clamped to 0–604800. |
 | `BOT_DISPLAY_NAME` | no | Name written on this bot's shared-transcript lines. Falls back to `TELEGRAM_BOT_USERNAME`. |
