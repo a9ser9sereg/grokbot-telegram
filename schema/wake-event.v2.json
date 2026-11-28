@@ -68,7 +68,8 @@
             "files": { "type": "array", "items": { "$ref": "#/$defs/file" }, "description": "Files on the message being replied to." }
           }
         },
-        "forward_origin": { "$ref": "#/$defs/forwardOrigin", "description": "Null unless this message was forwarded from somewhere else." }
+        "forward_origin": { "$ref": "#/$defs/forwardOrigin", "description": "Null unless this message was forwarded from somewhere else." },
+        "media_group_id": { "type": ["string", "null"], "description": "Telegram media_group_id when this message is part of an album." }
       }
     },
     "batch": {
@@ -93,10 +94,21 @@
               "media": { "type": "array", "items": { "type": "string" } },
               "files": { "type": "array", "items": { "$ref": "#/$defs/file" } },
               "forward_origin": { "$ref": "#/$defs/forwardOrigin" },
-              "reply_to_message_id": { "type": ["integer", "null"] }
+              "reply_to_message_id": { "type": ["integer", "null"] },
+              "media_group_id": { "type": ["string", "null"], "description": "Telegram media_group_id when this message is part of an album." }
             }
           }
         }
+      }
+    },
+    "recent_media": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messages", "omitted"],
+      "description": "Files the same sender sent earlier in this chat and topic, still inside the focus window, that are not already on message or batch. Present so a later text that refers to a recent photo album still has download_url links, signed for this wake. After batch in the JSON; short_term is last.",
+      "properties": {
+        "messages": { "type": "array", "items": { "$ref": "#/properties/batch/properties/messages/items" } },
+        "omitted": { "type": "integer", "minimum": 0, "description": "Earlier media left out because the 16 KiB wake-body budget ran out even after shortening texts." }
       }
     },
     "short_term": {
