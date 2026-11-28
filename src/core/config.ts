@@ -2,6 +2,9 @@ import { parseWakeNames, type WakeNames } from "./names.js";
 import { cleanLabel, cleanText } from "./text.js";
 import { DEFAULT_WAKE_COMMANDS, TELEGRAM_REACTION_EMOJI } from "./types.js";
 
+/** Telegram lets a bot download 20 MB. The same cap keeps an upload inside a Worker's memory. */
+export const MAX_FILE_BYTES_LIMIT = 20 * 1024 * 1024;
+
 export interface Config {
   telegramBotToken: string;
   telegramWebhookSecret: string;
@@ -54,6 +57,8 @@ export interface Config {
   fastGreeting: boolean;
   outboundApiKey: string | null;
   maxBodyBytes: number;
+  /** Largest file the bridge downloads from Telegram or uploads to it, in bytes. Telegram's own getFile limit is 20 MB. */
+  maxFileBytes: number;
   dedupeTtlMs: number;
   allowInsecureWebhook: boolean;
   /** Names of settings that were present but rejected. Never contains values. */
@@ -275,6 +280,7 @@ export function loadConfig(env: EnvSource): Config {
     fastGreeting: readBool(env, "FAST_GREETING"),
     outboundApiKey: outbound.length >= MIN_OUTBOUND_KEY_LENGTH ? outbound : null,
     maxBodyBytes: Math.max(1024, readInt(env, "MAX_BODY_BYTES", 1_000_000)),
+    maxFileBytes: readBoundedInt(env, "MAX_FILE_BYTES", MAX_FILE_BYTES_LIMIT, 1024, MAX_FILE_BYTES_LIMIT),
     dedupeTtlMs: Math.max(1000, readInt(env, "DEDUPE_TTL_MS", 86_400_000)),
     allowInsecureWebhook,
     problems,

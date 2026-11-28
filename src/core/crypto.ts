@@ -117,3 +117,23 @@ function isReplyClaims(value: unknown): value is ReplyClaims {
     Number.isFinite(record.exp)
   );
 }
+
+/**
+ * Signature on a download link. It binds one Telegram file_id to the chat and
+ * the wake the link was minted for, so a reply token cannot fetch a file the
+ * wake was never shown. The context string differs from the reply token's.
+ */
+export async function signFileLink(secret: string, chatId: string, wakeId: string, fileId: string): Promise<string> {
+  return bytesToBase64Url(await hmacSha256(secret, `file1|${chatId}|${wakeId}|${fileId}`));
+}
+
+export async function fileLinkOk(
+  secret: string,
+  claims: Pick<ReplyClaims, "chat_id" | "wake_id">,
+  fileId: string,
+  presented: string,
+): Promise<boolean> {
+  if (!secret || !presented) return false;
+  const expected = new TextEncoder().encode(await signFileLink(secret, claims.chat_id, claims.wake_id, fileId));
+  return timingSafeEqual(expected, new TextEncoder().encode(presented));
+}

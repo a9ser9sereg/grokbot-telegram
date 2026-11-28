@@ -96,6 +96,20 @@ export interface ReplyTo {
   message_id: number;
   text: string;
   from: PublicUser | null;
+  files: WakeFile[];
+}
+
+export interface WakeFile {
+  kind: string;
+  file_name: string | null;
+  mime_type: string | null;
+  size: number | null;
+  width: number | null;
+  height: number | null;
+  duration: number | null;
+  /** GET with the reply token as bearer. Null when the file is over MAX_FILE_BYTES. */
+  download_url: string | null;
+  skipped: "too_large" | null;
 }
 
 export interface WakeReply {
@@ -103,6 +117,7 @@ export interface WakeReply {
   expires_at: string;
   wake_id: string;
   send_url: string;
+  send_file_url: string;
   typing_stop_url: string;
   heartbeat_url: string;
   chat_id: string;
@@ -131,6 +146,8 @@ export interface WakeEvent {
     date: number | null;
     message_thread_id: number | null;
     media: string[];
+    /** Files on this message. Empty when there are none. Each download_url needs the reply token. */
+    files: WakeFile[];
     reply_to: ReplyTo | null;
   };
   short_term: ContextMessage[];
