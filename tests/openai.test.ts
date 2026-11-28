@@ -45,9 +45,12 @@ it("answers one Telegram wake using the shared conversation and records Naomi's 
   });
 });
 
-it("reports exhausted credits without retrying OpenAI", async () => {
+it.each([
+  ["credit_balance_exhausted", "У Наоми закончились кредиты OpenAI. Ответы возобновятся после начисления кредитов."],
+  ["insufficient_quota", "У ключа Наоми нет доступной квоты OpenAI. Проверь баланс в API-организации, к которой привязан ключ."],
+])("reports %s without retrying OpenAI", async (code, text) => {
   const mock = createFetchMock(call => call.url === "https://api.openai.com/v1/responses"
-    ? Response.json({ error: { code: "credit_balance_exhausted" } }, { status: 429 })
+    ? Response.json({ error: { code } }, { status: 429 })
     : defaultResponse(call, 1));
   const app = createTestApp({
     fetchImpl: mock.fetchImpl,
@@ -58,7 +61,7 @@ it("reports exhausted credits without retrying OpenAI", async () => {
   const sends = mock.calls.filter(call => call.url.endsWith("/sendMessage"));
   expect(sends).toHaveLength(1);
   expect(sends[0]?.body).toMatchObject({
-    text: "У Наоми закончились кредиты OpenAI. Ответы возобновятся после начисления кредитов.",
+    text,
     disable_notification: true,
   });
 });

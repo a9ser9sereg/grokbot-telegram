@@ -384,9 +384,12 @@ export async function finishForward(deps: AppDeps, wake: WakeEvent, forwarded: F
   await deps.typing.stop(scope, wakeId).catch(() => undefined);
   // deliverWake runs once per wake (update_id is deduped first), so this line is sent at most once.
   if (!deps.config.forwardFailureText) return;
-  const text = forwarded.reason === "openai_credit_balance_exhausted"
-    ? "У Наоми закончились кредиты OpenAI. Ответы возобновятся после начисления кредитов."
-    : deps.config.forwardFailureText;
+  let text = deps.config.forwardFailureText;
+  if (forwarded.reason === "openai_credit_balance_exhausted") {
+    text = "У Наоми закончились кредиты OpenAI. Ответы возобновятся после начисления кредитов.";
+  } else if (forwarded.reason === "openai_insufficient_quota") {
+    text = "У ключа Наоми нет доступной квоты OpenAI. Проверь баланс в API-организации, к которой привязан ключ.";
+  }
   const sent = await deps.telegram.sendMessage({
     chat_id: chatId,
     text,
