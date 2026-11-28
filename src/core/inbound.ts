@@ -383,9 +383,10 @@ function isGroupChat(message: TelegramMessage): boolean {
 
 /**
  * Owner reset: forget this chat's context, focus and pending bursts, react with
- * a thumbs-up-ish 👌 and wake nobody. Every bridge clears its own local state;
- * the shared transcript applies the reset once, and only the bridge that
- * applied it reacts, so the owner sees a single mark.
+ * 👌 and wake nobody. Every bridge that handles a valid owner reset clears its
+ * own local state and sets the reaction, so the owner sees that each bot
+ * understood. The shared transcript applies the reset once; later calls from
+ * sibling bridges are no-ops and still react.
  */
 async function handleReset(
   deps: AppDeps,
@@ -406,9 +407,7 @@ async function handleReset(
   deps.log({ event: "reset", update_id: updateId, chat_id: chatId, applied, cancelled_wakes: local.cancelledWakeIds.length });
   runInBackground(deps, "reset_background_failed", async () => {
     for (const wakeId of local.cancelledWakeIds) await deps.typing.stop(scope, wakeId).catch(() => undefined);
-    if (applied) {
-      await deps.telegram.setMessageReaction({ chat_id: chatId, message_id: message.message_id, emoji: RESET_REACTION });
-    }
+    await deps.telegram.setMessageReaction({ chat_id: chatId, message_id: message.message_id, emoji: RESET_REACTION });
   });
   return json(200, { ok: true });
 }

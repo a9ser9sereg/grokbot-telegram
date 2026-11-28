@@ -288,7 +288,7 @@ Each Telegram message wakes a bot at most once: the bridge claims `(chat_id, mes
 
 ### Reset
 
-The owner can start over with `/new` (also `/new@any_bot`) or a short message that is «начнём с нуля», «новый диалог» or «с чистого листа». The bridges forget the chat's history, focus and any burst still waiting, ignore anything older than the reset message, set 👌 on it (once, from one bridge) and wake nobody. Only `WAKE_ON_ANY_FROM` users can do this.
+The owner can start over with `/new` (also `/new@any_bot`) or a short message that is «начнём с нуля», «новый диалог» or «с чистого листа». The bridges forget the chat's history, focus and any burst still waiting, ignore anything older than the reset message, and each bridge sets 👌 on it, then they wake nobody. Only `WAKE_ON_ANY_FROM` users can do this.
 
 Without the shared transcript, `WAKE_ON_ANY_FROM` wakes this bridge on every one of those messages. Focus is not applied, because there is no shared history to agree on.
 

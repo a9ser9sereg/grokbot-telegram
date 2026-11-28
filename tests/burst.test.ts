@@ -359,7 +359,7 @@ describe("owner bursts", () => {
 });
 
 describe("owner reset", () => {
-  it("clears focus and history, reacts once, and wakes nobody", async () => {
+  it("clears focus and history, reacts from every bridge, and wakes nobody", async () => {
     const clock = makeClock();
     const bots = trio(clock);
     const all = [bots.helen, bots.ember, bots.liana];
@@ -371,9 +371,12 @@ describe("owner reset", () => {
     await post(all, typed("/new@helengrog_bot", 2, clock, { text: "x", entities: [{ type: "bot_command", offset: 0, length: 18 }] }));
     await settle(all, clock);
     expect(all.flatMap(wakes)).toHaveLength(1);
-    const marks = all.flatMap(reactions).filter((item) => item.message_id === 32);
-    expect(marks).toHaveLength(1);
-    expect(JSON.stringify(marks[0]?.reaction)).toContain("👌");
+    // Each bridge reacts, including those that lost the transcript-reset race.
+    for (const bot of all) {
+      const marks = reactions(bot).filter((item) => item.message_id === 32);
+      expect(marks).toHaveLength(1);
+      expect(JSON.stringify(marks[0]?.reaction)).toContain("👌");
+    }
 
     clock.now += 5000;
     await post(all, typed("а теперь вопрос", 3, clock));
@@ -399,9 +402,11 @@ describe("owner reset", () => {
     await post(all, typed("Начнём с нуля!", 2, clock));
     await settle(all, clock);
     expect(all.flatMap(wakes)).toEqual([]);
-    expect(all.flatMap(reactions).filter((item) => item.message_id === 32)).toHaveLength(1);
-    // The 👀 on the dropped burst's first message is set, then cleared.
-    expect(reactions(bots.ember).map((item) => item.message_id)).toEqual([31, 31]);
+    for (const bot of all) {
+      expect(reactions(bot).filter((item) => item.message_id === 32)).toHaveLength(1);
+    }
+    // The 👀 on the dropped burst's first message is set, then cleared; 👌 is on the reset.
+    expect(reactions(bots.ember).map((item) => item.message_id)).toEqual([31, 31, 32]);
 
     await post(all, typed("новый диалог", 3, clock, { text: "x", userId: 42 }));
     await post(all, typed("давайте с чистого листа, но сначала расскажите про презентацию подробнее", 4, clock));
