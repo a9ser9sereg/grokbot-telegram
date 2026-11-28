@@ -3,6 +3,8 @@
     { "source": "/healthz", "destination": "/api?path=/healthz" },
     { "source": "/webhook", "destination": "/api?path=/webhook" },
     { "source": "/send", "destination": "/api?path=/send" },
+    { "source": "/send/file", "destination": "/api?path=/send/file" },
+    { "source": "/file", "destination": "/api?path=/file" },
     { "source": "/typing/stop", "destination": "/api?path=/typing/stop" },
     { "source": "/typing/heartbeat", "destination": "/api?path=/typing/heartbeat" }
   ]
