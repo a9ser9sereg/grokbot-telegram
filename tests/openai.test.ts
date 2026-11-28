@@ -44,3 +44,21 @@ it("answers one Telegram wake using the shared conversation and records Naomi's 
     text: "Я возьму черновик.", from: { first_name: "Наоми", is_bot: true },
   });
 });
+
+it("reports exhausted credits without retrying OpenAI", async () => {
+  const mock = createFetchMock(call => call.url === "https://api.openai.com/v1/responses"
+    ? Response.json({ error: { code: "credit_balance_exhausted" } }, { status: 429 })
+    : defaultResponse(call, 1));
+  const app = createTestApp({
+    fetchImpl: mock.fetchImpl,
+    env: testEnv({ OPENAI_MODEL: "test-model", OPENAI_API_KEY: "test-key", WAKE_NAMES: "Наоми" }),
+  });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, привет." }));
+  expect(mock.calls.filter(call => call.url === "https://api.openai.com/v1/responses")).toHaveLength(1);
+  const sends = mock.calls.filter(call => call.url.endsWith("/sendMessage"));
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.body).toMatchObject({
+    text: "У Наоми закончились кредиты OpenAI. Ответы возобновятся после начисления кредитов.",
+    disable_notification: true,
+  });
+});

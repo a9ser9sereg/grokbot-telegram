@@ -42,7 +42,14 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
       signal: AbortSignal.timeout(65_000),
     });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 429) {
+        const body = await response.json().catch(() => null) as { error?: { code?: string } } | null;
+        if (body?.error?.code === "credit_balance_exhausted") {
+          return failed(response.status, "openai_credit_balance_exhausted");
+        }
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+      }
       return failed(response.status, "openai_request_failed");
     }
     const result = await response.json() as ResponsesBody;
