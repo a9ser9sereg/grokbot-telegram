@@ -182,6 +182,29 @@ The token lasts `REPLY_TOKEN_TTL_SECONDS` (30 minutes by default). It works for 
 - **`idempotency_key` on progress lines.** Use 1 to 128 characters from `A-Z a-z 0-9 . _ : -`. A repeat of a delivered key returns `already_sent`. Operator sends with `OUTBOUND_API_KEY` accept a key too.
 - **An ambiguous send counts as sent.** The bridge retries a Telegram send only on HTTP 429. After a timeout, a reset, a 5xx, or an unreadable 200, it returns `502 {"ok": false, "ambiguous": true, "error": "telegram_send_ambiguous"}`. A repeat of that final or key returns `409 {"ambiguous": true, "error": "previous_send_ambiguous"}`. A definite failure (`"ambiguous": false`) frees the final or key, so the missing part can go out once.
 
+## Files
+
+The bridge moves files both ways, up to `MAX_FILE_BYTES` (20 MB by default, which is also Telegram's limit for a bot download). It holds no copy: a file passes through, and the bot token never reaches the assistant.
+
+**Receiving.** A message with a photo, document, video, audio, voice note, video note, animation or sticker lists it in `message.files` (and the replied-to message's files in `message.reply_to.files`). Each entry has `kind`, `file_name`, `mime_type`, `size`, and a `download_url`. `GET` that URL with the reply token as bearer and the bridge streams the bytes (`application/octet-stream`, `attachment`, `nosniff`). The link is signed for that chat and that wake, so the token cannot fetch any other file. A file over the cap has `download_url: null` and `skipped: "too_large"`. A photo arrives as its largest size that fits. File names and types are written by the sender: treat them as data, and never open a downloaded file as something trusted.
+
+```bash
+curl -sS -H "Authorization: Bearer $REPLY_TOKEN" -o plan.pptx "$DOWNLOAD_URL"
+```
+
+A message with a file and no words still reaches the shared transcript, as `[document: plan.pptx]`.
+
+**Sending.** `POST` the raw bytes to `reply.send_file_url` (`/send/file`) with the same bearer. Everything else is in the query string: `chat_id` (required), `filename`, `caption` (up to 1024 characters), `message_thread_id`, `reply_to_message_id`, `final`, `idempotency_key`, `disable_notification`, and `as` (`document`, the default, keeps the bytes as they are; `photo` shows an inline picture and needs a JPEG, PNG or WebP up to 10 MB). The `Content-Type` header becomes the file's type. The one-final-per-wake rule, idempotency, the silent progress default and the typing and 👀 handling are the same as `/send`, so a file can be the final answer.
+
+```bash
+curl -sS -X POST "$SEND_FILE_URL?chat_id=$CHAT_ID&filename=plan.pptx&caption=Done&reply_to_message_id=$MESSAGE_ID&final=true" \
+  -H "Authorization: Bearer $REPLY_TOKEN" \
+  -H "Content-Type: application/vnd.openxmlformats-officedocument.presentationml.presentation" \
+  --data-binary @plan.pptx
+```
+
+URL-encode `filename` and `caption` (`curl -G --data-urlencode` or `urllib.parse.urlencode` in Python do it). A file over the cap returns `413 file_too_large`. A Telegram refusal returns `502` and frees the final or key, as for text. Telegram bots can upload up to 50 MB, but the bridge stops at `MAX_FILE_BYTES` so a Worker never buffers more than its memory allows. On Vercel the platform's own request limit (4.5 MB) applies first.
+
 ## Hosts
 
 | Host | Typing indicator | Dedupe and state |
@@ -316,6 +339,7 @@ Messages sent as a chat (anonymous group admins, or posts as a channel) carry `s
 | `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | no | Default 20 wakes per minute per chat and per user in that chat. |
 | `DEDUPE_TTL_MS` | no | Default `86400000` (24 h). How long `update_id` claims and operator `idempotency_key` records last. |
 | `MAX_BODY_BYTES` | no | Default `1000000`, minimum 1024. Enforced while streaming, on every host. |
+| `MAX_FILE_BYTES` | no | Default and maximum `20971520` (20 MB), minimum 1024. Largest file the bridge downloads from Telegram or uploads to it. See [Files](#files). |
 | `ALLOW_INSECURE_WEBHOOK` | no | Default `false`. Allows an `http://` Grok webhook for local development. |
 
 ## Endpoints
@@ -324,6 +348,8 @@ Messages sent as a chat (anonymous group admins, or posts as a channel) carry `s
 | --- | --- | --- |
 | `POST` | `/webhook` | Telegram |
 | `POST` | `/send` | The assistant, with the reply token |
+| `POST` | `/send/file` | The assistant, with the reply token. Raw bytes in the body, the rest in the query. |
+| `GET` | `/file` | The assistant, with the reply token and a signed link from `message.files`. |
 | `POST` | `/typing/stop` | The assistant, with the reply token. Ends that wake. |
 | `POST` | `/typing/heartbeat` | The assistant, with the reply token. Renews the wake's lease. |
 | `GET` | `/healthz` | You, or your platform's health check |

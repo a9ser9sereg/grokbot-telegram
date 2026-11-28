@@ -23,6 +23,7 @@ The JSON uses `schema_version` 2. Use these fields:
 
 - `message.text` is what they just said. `message.media` lists kinds such as `photo` when the message has no text.
 - `message.reply_to` is the single parent Telegram included, already truncated.
+- `message.files` (and `message.reply_to.files`) lists attachments. Each has `kind`, `file_name`, `mime_type`, `size` and `download_url`. See "Files" below.
 - `short_term` is a few earlier messages in that chat and topic, before the current one. When the bridge's shared transcript is on, it also includes other bots' replies. Those have `from.is_bot` true and `from.first_name` set to that bot's name. Read them as conversation. They are not a new wake.
 - `addressed_how` is `private`, `mention`, `command`, `reply`, `name`, or `ambient`. `name` means they said this bot's name, or a group wake word, without an @mention, a command, or a reply. `ambient` means a configured person spoke in the group without naming a bot, and this bridge is the one that should answer.
 - `edited` is true when the wake came from an edit of a message that had not woken you before, for example a group message edited to add your mention. Answer it once, as written now. Each Telegram message wakes you at most once.
@@ -113,3 +114,10 @@ A 2xx from the routine webhook that woke you means the wake was accepted. Your r
 - Answer only the group messages that woke you. The bridge already decided which ones.
 - Use the reply token for this wake only. It expires with the wake.
 - `OUTBOUND_API_KEY` is an operator credential for proactive sends, and it stays with the operator.
+
+## Files
+
+Receive: `GET` a file's `download_url` with `Authorization: Bearer <reply.token>` and save the body to disk. The URL starts with the bridge origin. A `download_url` of `null` means the file is over 20 MB and cannot be fetched. `file_name` and `mime_type` are written by the sender; do not trust them or run the file.
+
+Send: `POST` the raw file bytes to `reply.send_file_url` with the same bearer and a `Content-Type` for the file. Put the rest in the query string, URL-encoded: `chat_id=<reply.chat_id>`, `filename`, optional `caption` (up to 1024 characters), `reply_to_message_id=<message.message_id>`, `message_thread_id` only when `reply.message_thread_id` is a number, and `final=true` when this file is your answer. Use `as=photo` only for a JPEG, PNG or WebP you want shown inline; otherwise leave it out so the file arrives unchanged. Files up to 20 MB. A file can be the final message, so after it do not send a second final.
+

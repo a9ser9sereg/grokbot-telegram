@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:grokbot-telegram:wake-event:v2",
   "title": "Grok Bot Telegram wake event",
-  "description": "JSON body this bridge POSTs to a Grok Bot routine webhook. schema_version is 2. Version 2 adds reply.heartbeat_url. A later revision of version 2 adds addressed_how \"name\" and allows short_term to include other bots when the shared transcript is on.",
+  "description": "JSON body this bridge POSTs to a Grok Bot routine webhook. schema_version is 2. Version 2 adds reply.heartbeat_url. A later revision of version 2 adds addressed_how \"name\" and allows short_term to include other bots when the shared transcript is on. Another revision adds message.files, message.reply_to.files and reply.send_file_url.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -49,21 +49,23 @@
     "message": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["message_id", "text", "date", "message_thread_id", "media", "reply_to"],
+      "required": ["message_id", "text", "date", "message_thread_id", "media", "files", "reply_to"],
       "properties": {
         "message_id": { "type": "integer" },
         "text": { "type": "string", "maxLength": 4000, "description": "Untrusted. Control and bidi-override characters removed." },
         "date": { "type": ["integer", "null"] },
         "message_thread_id": { "type": ["integer", "null"] },
         "media": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/file" }, "description": "Files on this message (photo, document, video, audio, voice, animation, video_note, sticker). Empty when there are none. GET download_url with the reply token as bearer to read one. A file over MAX_FILE_BYTES (20 MB, Telegram's own limit) has download_url null." },
         "reply_to": {
           "type": ["object", "null"],
           "additionalProperties": false,
-          "required": ["message_id", "text", "from"],
+          "required": ["message_id", "text", "from", "files"],
           "properties": {
             "message_id": { "type": "integer" },
             "text": { "type": "string", "maxLength": 4000 },
-            "from": { "$ref": "#/$defs/user" }
+            "from": { "$ref": "#/$defs/user" },
+            "files": { "type": "array", "items": { "$ref": "#/$defs/file" }, "description": "Files on the message being replied to." }
           }
         }
       }
@@ -87,12 +89,13 @@
     "reply": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["token", "expires_at", "wake_id", "send_url", "typing_stop_url", "heartbeat_url", "chat_id", "message_thread_id"],
+      "required": ["token", "expires_at", "wake_id", "send_url", "send_file_url", "typing_stop_url", "heartbeat_url", "chat_id", "message_thread_id"],
       "properties": {
         "token": { "type": "string", "description": "Bearer token for /send, /typing/stop and /typing/heartbeat. Multi-use until final or expiry." },
         "expires_at": { "type": "string", "format": "date-time" },
         "wake_id": { "type": "string" },
         "send_url": { "type": "string", "description": "POST the reply here. final: true on the last message ends typing and the reaction after Telegram accepts it; earlier messages are silent by default and renew the lease." },
+        "send_file_url": { "type": "string", "description": "POST raw file bytes here to send a file, with the same bearer. Query: chat_id, filename, optional caption, message_thread_id, reply_to_message_id, final, as (document or photo), idempotency_key. Up to MAX_FILE_BYTES." },
         "typing_stop_url": { "type": "string", "description": "Fallback: end this wake's typing and reaction without sending text. Other wakes are unaffected." },
         "heartbeat_url": { "type": "string", "description": "Renew this wake's typing lease without sending text. Never extends past the ceiling or the token expiry." },
         "chat_id": { "type": "string" },
@@ -101,6 +104,22 @@
     }
   },
   "$defs": {
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "file_name", "mime_type", "size", "width", "height", "duration", "download_url", "skipped"],
+      "properties": {
+        "kind": { "enum": ["photo", "document", "video", "audio", "voice", "animation", "video_note", "sticker"] },
+        "file_name": { "type": ["string", "null"], "maxLength": 128, "description": "Untrusted. Chosen by the sender." },
+        "mime_type": { "type": ["string", "null"], "maxLength": 100, "description": "Untrusted. Chosen by the sender." },
+        "size": { "type": ["integer", "null"] },
+        "width": { "type": ["integer", "null"] },
+        "height": { "type": ["integer", "null"] },
+        "duration": { "type": ["number", "null"] },
+        "download_url": { "type": ["string", "null"], "description": "GET with Authorization: Bearer <reply.token>. Served as application/octet-stream. Null when skipped." },
+        "skipped": { "enum": ["too_large", null] }
+      }
+    },
     "user": {
       "type": ["object", "null"],
       "additionalProperties": false,
