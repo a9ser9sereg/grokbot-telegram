@@ -173,6 +173,7 @@ export function trimMessage(message: TelegramMessage, parent?: TelegramMessage):
   }
   if (message.forward_sender_name !== undefined) out.forward_sender_name = message.forward_sender_name;
   if (Array.isArray(message.photo)) out.photo = message.photo.slice(0, 6).map(slim);
+  if (typeof message.media_group_id === "string" && message.media_group_id) out.media_group_id = message.media_group_id;
   for (const key of MEDIA_KEYS) if (message[key]) out[key] = slim(message[key]);
   for (const key of ["contact", "location", "poll"] as const) if (message[key]) out[key] = {};
   if (!nested && message.reply_to_message) out.reply_to_message = trimMessage(message.reply_to_message, message);

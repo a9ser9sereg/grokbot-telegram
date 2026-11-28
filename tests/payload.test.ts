@@ -185,3 +185,94 @@ describe("wake body budget including a batch", () => {
     expect(wake!.batch?.messages.some((item) => item.files.some((file) => file.download_url !== null))).toBe(true);
   });
 });
+
+describe("recent_media selection", () => {
+  it("includes the same sender's files inside the focus window and skips others, stale lines, and ids already in the batch", async () => {
+    const config = loadConfig(testEnv({ FOCUS_WINDOW_SECONDS: "600" }));
+    const nowMs = 1_700_000_000_000;
+    const sender = { id: "42", username: "ada", first_name: "Ada", last_name: null, is_bot: false };
+    const other = { ...sender, id: "99" };
+    const file = { kind: "photo", file_id: "AgAC_recent_ok", size: 12_000, file_name: null, mime_type: "image/jpeg", width: 100, height: 80, duration: null };
+    const shortTerm = [
+      { message_id: 1, text: "[photo]", date: 1_700_000_000 - 10, message_thread_id: null, from: sender, files: [file], media_group_id: "g1" },
+      { message_id: 2, text: "[photo]", date: 1_700_000_000 - 10, message_thread_id: null, from: other, files: [{ ...file, file_id: "AgAC_other" }] },
+      { message_id: 3, text: "[photo]", date: 1_700_000_000 - 601, message_thread_id: null, from: sender, files: [{ ...file, file_id: "AgAC_old" }] },
+      { message_id: 4, text: "[photo]", date: 1_700_000_000 - 5, message_thread_id: null, from: sender, files: [{ ...file, file_id: "AgAC_in_batch" }] },
+    ];
+    const burst = [
+      { message_id: 4, date: 1_700_000_000, photo: [{ file_id: "AgAC_in_batch", width: 10, height: 10, file_size: 100 }], chat: { id: -500, type: "supergroup", title: "Lab" }, from: { id: 42, is_bot: false, first_name: "Ada" } },
+      { message_id: 5, date: 1_700_000_000, text: "@testbot переделай", chat: { id: -500, type: "supergroup", title: "Lab" }, from: { id: 42, is_bot: false, first_name: "Ada" } },
+    ];
+    const wake = await buildWakeEvent({
+      config,
+      message: burst[1]!,
+      edited: false,
+      updateId: 50,
+      addressedHow: "mention",
+      command: null,
+      shortTerm,
+      nowMs,
+      burst,
+    });
+    expect(wake).not.toBeNull();
+    expect(wake!.recent_media?.omitted).toBe(0);
+    expect(wake!.recent_media?.messages.map((item) => item.message_id)).toEqual([1]);
+    expect(wake!.recent_media?.messages[0]?.files[0]?.download_url).toContain("/file?id=AgAC_recent_ok");
+    expect(wake!.batch?.messages.map((item) => item.message_id)).toEqual([4, 5]);
+    expect(wake!.short_term.every((item) => !("files" in item) || !item.files)).toBe(true);
+    const raw = encodeWakeBody(wake!);
+    expect(raw).not.toContain("AgAC_other");
+    expect(raw).not.toContain("AgAC_old");
+    expect(new TextEncoder().encode(raw).length).toBeLessThanOrEqual(WAKE_BODY_BYTES_LIMIT);
+  });
+
+  it("keeps six recent photo download links when short_term is huge", async () => {
+    const config = loadConfig(testEnv({ FOCUS_WINDOW_SECONDS: "600" }));
+    const nowMs = 1_700_000_000_000;
+    const sender = { id: "42", username: "ada", first_name: "Ada", last_name: null, is_bot: false };
+    const longId = "AgAC" + "A".repeat(80);
+    const photos = Array.from({ length: 6 }, (_, i) => ({
+      message_id: 10 + i,
+      text: "[photo]",
+      date: 1_700_000_000 - 30,
+      message_thread_id: null,
+      from: sender,
+      files: [{ kind: "photo", file_id: `${longId}_${i}`, size: 80_000, file_name: null, mime_type: "image/jpeg", width: 1280, height: 960, duration: null }],
+      media_group_id: "album-6",
+    }));
+    const history = Array.from({ length: 20 }, (_, i) => ({
+      message_id: 100 + i,
+      text: "Это длинный ответ ассистента про профвизиты и предписания. ".repeat(12),
+      date: 1_700_000_000 - 400 + i,
+      message_thread_id: null,
+      from: { id: "999", username: "testbot", first_name: "Эмбер", last_name: null, is_bot: true },
+    }));
+    const message = {
+      message_id: 200,
+      date: 1_700_000_000,
+      text: "@testbot Переделай ту фото где трое, эти 6 фото для того чтобы ты черты поняла",
+      chat: { id: -500, type: "supergroup", title: "Lab" },
+      from: { id: 42, is_bot: false, first_name: "Ada" },
+    };
+    const wake = await buildWakeEvent({
+      config,
+      message,
+      edited: false,
+      updateId: 50,
+      addressedHow: "mention",
+      command: null,
+      shortTerm: [...photos, ...history],
+      nowMs,
+    });
+    expect(wake).not.toBeNull();
+    expect(wake!.recent_media?.omitted).toBe(0);
+    expect(wake!.recent_media?.messages).toHaveLength(6);
+    expect(wake!.recent_media?.messages.every((item) => item.files[0]?.download_url?.includes("/file?id="))).toBe(true);
+    expect(wake!.short_term.every((item) => !("files" in item) || !item.files)).toBe(true);
+    const raw = encodeWakeBody(wake!);
+    for (let i = 0; i < 6; i += 1) {
+      expect(raw).toContain(`${longId}_${i}`);
+    }
+    expect(new TextEncoder().encode(raw).length).toBeLessThanOrEqual(WAKE_BODY_BYTES_LIMIT);
+  });
+});

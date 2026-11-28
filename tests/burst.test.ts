@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyBurstAdd, emptyBurstState, type BurstItem } from "../src/core/burst.js";
+import { applyBurstAdd, emptyBurstState, trimMessage, type BurstItem } from "../src/core/burst.js";
 import { handleDoFetch } from "../src/adapters/cloudflare/do-storage.js";
 import { handleRequest } from "../src/core/handler.js";
 import { isForwarded, forwardOrigin } from "../src/core/forward.js";
@@ -38,6 +38,31 @@ function makeClock(): Clock {
 }
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+describe("trimMessage", () => {
+  it("keeps media_group_id and at most six photo sizes", () => {
+    const trimmed = trimMessage({
+      message_id: 11,
+      date: 1_700_000_000,
+      media_group_id: "album-6",
+      photo: Array.from({ length: 8 }, (_, i) => ({
+        file_id: `sz_${i}`,
+        width: 100 * (i + 1),
+        height: 80 * (i + 1),
+        file_size: 1_000 * (i + 1),
+        file_unique_id: `u${i}`,
+      })),
+      from: { id: 42, is_bot: false, first_name: "Ada" },
+      chat: { id: -500, type: "supergroup", title: "Lab" },
+    });
+    expect(trimmed.media_group_id).toBe("album-6");
+    expect(trimmed.photo).toHaveLength(6);
+    expect(trimmed.photo?.map((item) => (item as { file_id: string }).file_id)).toEqual(
+      ["sz_0", "sz_1", "sz_2", "sz_3", "sz_4", "sz_5"],
+    );
+  });
+});
+
 
 interface Bot {
   deps: AppDeps;
