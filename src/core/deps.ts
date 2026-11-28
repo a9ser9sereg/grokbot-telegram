@@ -1,12 +1,15 @@
 import { collectSecrets, createLogger, safeErrorMessage, type Logger } from "./log.js";
 import { loadConfig, type Config } from "./config.js";
 import { MemoryStore, type Store } from "./store.js";
+import type { Transcript } from "./transcript.js";
 import { createStoreTyping, telegramEffects, type TypingController } from "./typing.js";
 import { createTelegramClient, type TelegramClient } from "./telegram.js";
 
 export interface AppDeps {
   config: Config;
   store: Store;
+  /** Shared history. Null unless this process was given one. The flag still has to be on. */
+  transcript: Transcript | null;
   typing: TypingController;
   telegram: TelegramClient;
   fetchImpl: typeof fetch;
@@ -18,6 +21,7 @@ export interface AppDeps {
 export interface BuildDepsOptions {
   env: Record<string, string | undefined>;
   store?: Store;
+  transcript?: Transcript | null;
   typing?: TypingController;
   typingMode?: "interval" | "once";
   fetchImpl?: typeof fetch;
@@ -54,6 +58,7 @@ export function buildDeps(options: BuildDepsOptions): AppDeps {
   return {
     config,
     store,
+    transcript: options.transcript ?? null,
     typing,
     telegram,
     fetchImpl,

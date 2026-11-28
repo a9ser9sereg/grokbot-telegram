@@ -1,4 +1,5 @@
-import { cleanText } from "./text.js";
+import { parseWakeNames, type WakeNames } from "./names.js";
+import { cleanLabel, cleanText } from "./text.js";
 import { DEFAULT_WAKE_COMMANDS, TELEGRAM_REACTION_EMOJI } from "./types.js";
 
 export interface Config {
@@ -14,6 +15,18 @@ export interface Config {
   allowlistUserIds: ReadonlySet<string>;
   allowlistChatIds: ReadonlySet<string>;
   wakeCommands: ReadonlySet<string>;
+  /** Whole-word names that address this bot in a group. Empty means the path is off. */
+  wakeNames: WakeNames;
+  /** Whole-word group wake words. Every bridge that lists one wakes on it. */
+  wakeAllNames: WakeNames;
+  /** Label written on this bot's transcript lines. Empty falls back to the username. */
+  botDisplayName: string;
+  /**
+   * When true, short_term is read from the shared transcript. On Workers that
+   * also needs the TRANSCRIPT binding. The env name is not the binding name:
+   * a var and a binding cannot share one name.
+   */
+  sharedTranscript: boolean;
   replyTokenTtlSeconds: number;
   typingRefreshMs: number;
   /** Initial lease per wake; each interim /send or heartbeat renews it from "now". */
@@ -191,6 +204,8 @@ export function loadConfig(env: EnvSource): Config {
   const typingMaxMs = readBoundedInt(env, "TYPING_MAX_MS", 1_800_000, 60_000, 7_200_000);
   const typingLeaseMs = Math.min(typingMaxMs, readBoundedInt(env, "TYPING_LEASE_MS", 600_000, 60_000, 3_600_000));
   const progressReaction = parseReaction(readString(env, "PROGRESS_REACTION"), problems);
+  const wakeNames = parseWakeNames(readString(env, "WAKE_NAMES"), problems, "WAKE_NAMES");
+  const wakeAllNames = parseWakeNames(readString(env, "WAKE_ALL_NAMES"), problems, "WAKE_ALL_NAMES");
   return {
     telegramBotToken: readString(env, "TELEGRAM_BOT_TOKEN"),
     telegramWebhookSecret: isValidWebhookSecret(webhookSecret) ? webhookSecret : "",
@@ -204,6 +219,10 @@ export function loadConfig(env: EnvSource): Config {
     allowlistUserIds,
     allowlistChatIds,
     wakeCommands: new Set(parseCommandList(readString(env, "WAKE_COMMANDS"))),
+    wakeNames,
+    wakeAllNames,
+    botDisplayName: cleanLabel(readString(env, "BOT_DISPLAY_NAME")) ?? "",
+    sharedTranscript: readBool(env, "SHARED_TRANSCRIPT"),
     replyTokenTtlSeconds: readBoundedInt(env, "REPLY_TOKEN_TTL_SECONDS", 1800, 60, 3600),
     typingRefreshMs,
     typingLeaseMs,

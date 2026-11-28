@@ -1,6 +1,6 @@
 # grokbot-telegram
 
-Connect a Grok Bot assistant to Telegram. People message the bot in a direct chat, or in a group by mentioning it, sending a command, or replying to it.
+Connect a Grok Bot assistant to Telegram. People message the bot in a direct chat, or in a group by mentioning it, sending a command, replying to it, or saying its name.
 
 ```text
 Read https://github.com/jexmarc/grokbot-telegram and walk me through setting you up to connect with me on Telegram.
@@ -186,7 +186,7 @@ The token lasts `REPLY_TOKEN_TTL_SECONDS` (30 minutes by default). It works for 
 
 | Host | Typing indicator | Dedupe and state |
 | --- | --- | --- |
-| **Cloudflare Workers** (recommended) | A Durable Object alarm refreshes typing every 3 seconds while any wake in the chat holds its lease. Wakes survive eviction and restarts. | Durable Object storage. The `dedupe` object claims each `update_id` and holds `/send` records. Each chat's object claims each message and holds context, rate limits, and typing. |
+| **Cloudflare Workers** (recommended) | A Durable Object alarm refreshes typing every 3 seconds while any wake in the chat holds its lease. Wakes survive eviction and restarts. | Durable Object storage. The `dedupe` object claims each `update_id` and holds `/send` records. Each chat's object claims each message and holds context, rate limits, and typing. An optional `TRANSCRIPT` object, shared by several Workers, holds the group transcript. |
 | **Vercel** | One typing action when the wake starts and one after each progress line. Telegram shows each for about 5 seconds. The 👀 stays until the answer. | The memory of that instance. |
 | **Node** | An in-process timer refreshes typing every 3 seconds until the final send, `/typing/stop`, a failed forward, or the end of the lease. | The memory of that process. |
 
@@ -223,16 +223,35 @@ The details:
 In a private chat, every message from an allowlisted sender or chat wakes the bot. In a group or supergroup, the bot wakes when a message:
 
 - mentions `@YourBot`,
-- starts with a command from `WAKE_COMMANDS`, such as `/ask` or `/ask@YourBot`, or
-- replies to one of the bot's own messages.
+- starts with a command from `WAKE_COMMANDS`, such as `/ask` or `/ask@YourBot`,
+- replies to one of the bot's own messages, or
+- says a name from `WAKE_NAMES`, or a word from `WAKE_ALL_NAMES`, as a whole word.
 
-The bridge keeps other group messages in a per-topic buffer (`CONTEXT_LIMIT`, 10 by default) and attaches them to the next wake as context. It ignores messages from other bots. In Telegram's default privacy mode the bot receives `/ask@YourBot`, replies to its own messages, and service messages. Turn privacy off with BotFather `/setprivacy`, or make the bot an admin, then remove the bot from the group and add it again.
+A spoken name sets `addressed_how` to `name`. A mention, command, or reply still reports `mention`, `command`, or `reply` when that is what matched. `WAKE_NAMES` and `WAKE_ALL_NAMES` are case-insensitive. The match is a Unicode word, so `Эмбер,` matches and `Эмбертон` does not. A Cyrillic nominative also matches common case endings: `Хелен` matches `Хелена`, `Эмбер` matches `Эмбера` and `Эмберу`, `Лиана` matches `Лиане`, `Лиану`, and `Лианой`. A trailing `*` on an entry is a stem (`Лиан*`, `девочк*`). A trailing `=` is that word only (`все=`). Words that are not nominative nouns, such as `все` and `девочки`, stay exact. List extra forms when you need them.
+
+`WAKE_ALL_NAMES` is how one word wakes every bridge that lists it (`все`, `девочки`, `команда`). Put the same list on each bot. Put only that bot's own names in `WAKE_NAMES`.
+
+The bridge keeps other group messages in a per-topic buffer (`CONTEXT_LIMIT`, 10 by default) and attaches them to the next wake as context. It ignores messages from other bots, including lines that contain a wake name: a bot never wakes a bot. In Telegram's default privacy mode the bot receives `/ask@YourBot`, replies to its own messages, and service messages. A name in ordinary text arrives only when privacy is off. Turn privacy off with BotFather `/setprivacy`, or make the bot an admin, then remove the bot from the group and add it again.
 
 When the bot is in the groups you want, send BotFather `/setjoingroups` and choose Disable to keep it to those groups.
 
 Forum topics keep their own context and typing state. In a supergroup with topics off, replies go to the main chat.
 
 When a basic group becomes a supergroup, the chat id changes. The bridge logs `chat_migrated`. Update `ALLOWLIST_CHAT_IDS` with the new id.
+
+## Several bots in one group
+
+One Telegram group can hold several of these bridges, each with its own bot and its own Worker. Telegram delivers every human message to each bot once privacy mode is off, and it never delivers one bot's messages to the others. Two settings close that gap.
+
+`WAKE_NAMES` wakes a bot when the text says its name. `WAKE_ALL_NAMES` wakes every bot that lists the word. `SHARED_TRANSCRIPT=true` plus a shared `TRANSCRIPT` Durable Object makes `short_term` the same conversation for all of them: human lines, and each bot's own `/send` replies labelled with `BOT_DISPLAY_NAME` (`from.is_bot` is true, `from.first_name` is that name). Recording a reply does not wake anyone. The buffer is the last 20 messages, each capped at 1000 characters. A wake attaches `min(CONTEXT_LIMIT, 20)` of those lines, not counting the current message, so set `CONTEXT_LIMIT=20` when you want the full window. The same Telegram `message_id` is stored once, so three bridges seeing one human message do not triplicate it.
+
+Leave `SHARED_TRANSCRIPT` false and the binding commented out for a single bot. Node and Vercel have no shared binding; the flag does nothing there, and a Node process logs `shared_transcript_ignored`. On Workers, the flag without a `TRANSCRIPT` binding leaves `/healthz` with `ready: false` and `problems` containing `SHARED_TRANSCRIPT`. The bridge still answers from its own context.
+
+The transcript object is not a new outbound host. Telegram calls stay on `api.telegram.org`. The Grok webhook stays on `GROK_WEBHOOK_URL`. The object is a binding inside the same Cloudflare account.
+
+Deploy three Workers from this repo, for example `tg-bridge-helen`, `tg-bridge-ember`, and `tg-bridge-liana`. Change `name` in each copy of `wrangler.toml`. Give each its own bot token, webhook secret, reply secret, sender key, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_BOT_ID`, and `BOT_DISPLAY_NAME` (`Хелен`, `Эмбер`, `Лиана`). Give each `WAKE_NAMES` set to its nominative name, the same `WAKE_ALL_NAMES`, `SHARED_TRANSCRIPT=true`, and `CONTEXT_LIMIT=20`. Allowlist the group on all three. Register each webhook with `npm run set-webhook`.
+
+Pick one owner, for example `tg-bridge-helen`. In that Worker's `wrangler.toml`, uncomment the `TRANSCRIPT` binding with no `script_name`, and the `v2` migration that adds `SharedTranscript`. Deploy the owner first. On the other two, uncomment only the binding that sets `script_name = "tg-bridge-helen"`. Do not give them the migration. Deploy them after the owner is up. Turn privacy off, then remove each bot from the group and add it again so Telegram starts delivering ordinary messages.
 
 ## Allowlist
 
@@ -261,6 +280,10 @@ Messages sent as a chat (anonymous group admins, or posts as a channel) carry `s
 | `ALLOWLIST_CHAT_IDS` | one of these | Comma-separated chat ids. |
 | `PATH_PREFIX` | no | Mount prefix, for example `/bridge`. |
 | `WAKE_COMMANDS` | no | Default `/ask,/help`. |
+| `WAKE_NAMES` | no | Comma-separated names that wake this bot in a group. Empty is off. See [Group chats](#group-chats). |
+| `WAKE_ALL_NAMES` | no | Comma-separated words that wake every bridge listing them. Empty is off. |
+| `BOT_DISPLAY_NAME` | no | Name written on this bot's shared-transcript lines. Falls back to `TELEGRAM_BOT_USERNAME`. |
+| `SHARED_TRANSCRIPT` | no | Default `false`. When `true` on Workers with a `TRANSCRIPT` binding, `short_term` comes from the shared transcript. |
 | `OUTBOUND_API_KEY` | no | Key for proactive sends. At least 32 characters. |
 | `BRIDGE_ACK` | no | Default `false`. When `true`, the bridge sends "On it." before the assistant speaks. |
 | `FAST_GREETING` | no | Default `false`. When `true`, the bridge itself answers a bare "hi", "ping", or "thanks". |
@@ -271,7 +294,7 @@ Messages sent as a chat (anonymous group admins, or posts as a channel) carry `s
 | `PROGRESS_REACTION` | no | Default `👀`. An emoji from the Bot API's `ReactionTypeEmoji` list, or `off`. `/healthz` lists any other value under `problems`, and the bridge uses the default. |
 | `FORWARD_FAILURE_TEXT` | no | Default "Sorry — I couldn't pick that up just now. Mind sending it again?". Up to 500 characters, or `off`. |
 | `TELEGRAM_DRAFT_PLACEHOLDER` | no | Default `false`. Experimental `sendMessageDraft` placeholder in private chats. |
-| `CONTEXT_LIMIT` | no | Default `10` prior messages per chat and forum topic, up to 7 days old. |
+| `CONTEXT_LIMIT` | no | Default `10` prior messages per chat and forum topic, up to 7 days old. The shared transcript never attaches more than 20. |
 | `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | no | Default 20 wakes per minute per chat and per user in that chat. |
 | `DEDUPE_TTL_MS` | no | Default `86400000` (24 h). How long `update_id` claims and operator `idempotency_key` records last. |
 | `MAX_BODY_BYTES` | no | Default `1000000`, minimum 1024. Enforced while streaming, on every host. |
@@ -314,7 +337,8 @@ npm run cf:deploy
 - The bridge builds `reply.send_url` from `PUBLIC_BASE_URL` only.
 - The Grok webhook URL comes from configuration. A redirect counts as a failed forward.
 - Text from Telegram users (text, names, titles, `reply_to`, `short_term`) is untrusted. The bridge strips control, bidi, zero-width-space, and Unicode tag characters, caps sizes, escapes `<`, `>`, and `&` in the forwarded JSON, and adds `untrusted_content_notice`. The routine prompt tells the assistant to treat that content as data and to send only to the pinned bridge origin.
-- Telegram calls go only to `api.telegram.org`, and only with a well-formed bot token.
+- Telegram calls go only to `api.telegram.org`, and only with a well-formed bot token. The shared transcript is a Durable Object binding in the same account, not another host.
+- Bot messages are context only. A sender with `is_bot` set is dropped before addressing, and a line written to the transcript is never turned into a wake.
 - `/send` checks the bearer before it reads the body.
 - The bridge splits outgoing text at 4096 UTF-16 units, on a paragraph, then a line, then a hard cut that keeps surrogate pairs whole. It sends plain text. On HTTP 429 it waits `retry_after` when that is 5 seconds or less, at most twice, and returns longer waits to the caller as `retry_after`.
 - Logs are single-line JSON. They carry drop reasons (`not_allowlisted`, `not_addressed`, `duplicate`, `rate_limited`) with chat and user ids, which you need for the allowlist. The logger redacts secrets and bearer values.

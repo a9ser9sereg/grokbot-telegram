@@ -1,6 +1,7 @@
 import type { DoStorage } from "../src/adapters/cloudflare/do-storage.js";
 import { buildDeps, type AppDeps } from "../src/core/deps.js";
 import { handleRequest } from "../src/core/handler.js";
+import type { Transcript } from "../src/core/transcript.js";
 import type { TelegramUpdate } from "../src/core/types.js";
 
 export const NOW = 1_700_000_000_000;
@@ -80,6 +81,8 @@ export function createTestApp(options: {
   fetchImpl?: typeof fetch;
   now?: number;
   sleep?: (ms: number) => Promise<void>;
+  transcript?: Transcript | null;
+  log?: (event: Record<string, unknown>) => void;
 } = {}): { deps: AppDeps; tasks: Promise<unknown>[]; calls: RecordedCall[] } {
   const mock = createFetchMock();
   const tasks: Promise<unknown>[] = [];
@@ -88,11 +91,12 @@ export function createTestApp(options: {
     fetchImpl: options.fetchImpl ?? mock.fetchImpl,
     now: () => options.now ?? NOW,
     sleep: options.sleep ?? (async () => undefined),
+    transcript: options.transcript,
     waitUntil(promise) {
       tasks.push(promise);
     },
     typingMode: "once",
-    log: () => undefined,
+    log: options.log ?? (() => undefined),
   });
   return { deps, tasks, calls: mock.calls };
 }

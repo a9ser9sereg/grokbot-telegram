@@ -1,4 +1,5 @@
 import type { Config } from "./config.js";
+import { textHasWakeName } from "./names.js";
 import type { AddressResult, TelegramEntity, TelegramMessage } from "./types.js";
 
 export function messageText(message: TelegramMessage): string {
@@ -91,7 +92,7 @@ export function isReplyToBot(
 
 export function classifyAddress(
   message: TelegramMessage,
-  config: Pick<Config, "telegramBotUsername" | "telegramBotId" | "wakeCommands">,
+  config: Pick<Config, "telegramBotUsername" | "telegramBotId" | "wakeCommands" | "wakeNames" | "wakeAllNames">,
 ): AddressResult {
   const text = messageText(message);
   const entities = messageEntities(message);
@@ -103,6 +104,8 @@ export function classifyAddress(
     return { addressed: true, how: "private", command: commandName };
   }
 
+  // Existing paths keep their addressed_how. A spoken name is only the reason
+  // when none of those matched.
   if (configuredCommand && commandName) {
     return { addressed: true, how: "command", command: commandName };
   }
@@ -111,6 +114,9 @@ export function classifyAddress(
   }
   if (isReplyToBot(message, config)) {
     return { addressed: true, how: "reply", command: commandName };
+  }
+  if (textHasWakeName(text, config.wakeNames) || textHasWakeName(text, config.wakeAllNames)) {
+    return { addressed: true, how: "name", command: commandName };
   }
   return { addressed: false, how: null, command: commandName };
 }

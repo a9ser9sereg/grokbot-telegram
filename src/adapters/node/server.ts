@@ -130,6 +130,10 @@ if (isMain) {
   if (config.problems.length > 0) {
     console.error(JSON.stringify({ event: "config_problems", settings: config.problems }));
   }
+  if (config.sharedTranscript) {
+    // The shared buffer is a Workers binding. A Node process keeps its own context only.
+    console.error(JSON.stringify({ event: "shared_transcript_ignored", reason: "workers_binding_only" }));
+  }
   if (fatal.length > 0) {
     // Fail closed: without a valid webhook secret anyone could post fake updates.
     console.error(JSON.stringify({ event: "refusing_to_start", missing_or_invalid: fatal }));

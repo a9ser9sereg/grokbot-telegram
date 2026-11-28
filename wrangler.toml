@@ -9,3 +9,25 @@ class_name = "ChatSession"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ChatSession"]
+
+# Shared transcript for several bridges in one Telegram group. Off unless
+# SHARED_TRANSCRIPT=true and this binding exists. The binding name is
+# TRANSCRIPT, not SHARED_TRANSCRIPT: a var and a binding cannot share a name.
+# One worker owns the class. Deploy that worker first. The others set
+# script_name to it and do not copy the migration (that would create a
+# private copy). See the README section "Several bots in one group".
+#
+# Owner (example name = "tg-bridge-helen"), uncomment both blocks:
+# [[durable_objects.bindings]]
+# name = "TRANSCRIPT"
+# class_name = "SharedTranscript"
+#
+# [[migrations]]
+# tag = "v2"
+# new_sqlite_classes = ["SharedTranscript"]
+#
+# Followers (tg-bridge-ember, tg-bridge-liana), uncomment only the binding:
+# [[durable_objects.bindings]]
+# name = "TRANSCRIPT"
+# class_name = "SharedTranscript"
+# script_name = "tg-bridge-helen"

@@ -1,13 +1,16 @@
-import { buildDeps } from "../../core/deps.js";
+import { buildDeps, type AppDeps } from "../../core/deps.js";
 import { handleHealth, handleRequest } from "../../core/handler.js";
 import { json } from "../../core/http.js";
 import { createDurableBackend, type DoNamespace } from "./backend.js";
 import { ChatSession } from "./session.js";
+import { createDurableTranscript, SharedTranscript } from "./transcript.js";
 
-export { ChatSession };
+export { ChatSession, SharedTranscript };
 
 export interface CfEnv extends Record<string, unknown> {
   CHAT_SESSION?: DoNamespace;
+  /** Shared transcript. Not the SHARED_TRANSCRIPT env flag. See wrangler.toml. */
+  TRANSCRIPT?: DoNamespace;
 }
 
 export interface CfContext {
@@ -27,6 +30,7 @@ export async function handleCloudflare(request: Request, env: CfEnv, ctx: CfCont
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   if (!env.CHAT_SESSION) {
     const deps = buildDeps({ env: record, typingMode: "once", waitUntil });
+    noteMissingTranscript(deps, env);
     const url = new URL(request.url);
     if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/healthz" || url.pathname.endsWith("/healthz"))) {
       return handleHealth(deps);
@@ -38,9 +42,16 @@ export async function handleCloudflare(request: Request, env: CfEnv, ctx: CfCont
     env: record,
     store: backend.store,
     typing: backend.typing,
+    transcript: env.TRANSCRIPT ? createDurableTranscript(env.TRANSCRIPT) : null,
     waitUntil,
   });
+  noteMissingTranscript(deps, env);
   return handleRequest(request, deps);
+}
+
+/** The flag is on, but this Worker has no TRANSCRIPT binding to share. */
+function noteMissingTranscript(deps: AppDeps, env: CfEnv): void {
+  if (deps.config.sharedTranscript && !env.TRANSCRIPT) deps.config.problems.push("SHARED_TRANSCRIPT");
 }
 
 const worker = {

@@ -4,6 +4,7 @@ import { replyTokenScopeOk, secretsEqual, verifyReplyToken } from "./crypto.js";
 import type { AppDeps } from "./deps.js";
 import { json, readLimitedBody } from "./http.js";
 import { scopeKey, type SendRecord } from "./store.js";
+import { botTranscriptEntry, TRANSCRIPT_LIMIT } from "./transcript.js";
 import { splitTelegramText } from "./text.js";
 import { TELEGRAM_TEXT_LIMIT, type ReplyClaims } from "./types.js";
 
@@ -102,7 +103,10 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
         });
       }
       // Typing stays on: the answer did not get through. Anything that did clear typing on the clients.
-      if (messageIds.length > 0) await afterMessage(deps, scope, auth.wakeId);
+      if (messageIds.length > 0) {
+        await recordTranscript(deps, scope, chatId, threadId, parts, messageIds);
+        await afterMessage(deps, scope, auth.wakeId);
+      }
       return json(502, {
         ok: false,
         error: ambiguous ? "telegram_send_ambiguous" : "telegram_send_failed",
@@ -148,8 +152,49 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
     await afterMessage(deps, scope, auth.wakeId);
   }
 
+  await recordTranscript(deps, scope, chatId, threadId, parts, messageIds);
   deps.log({ event: "send", chat_id: chatId, parts: parts.length, final, silent, wake_id: auth.wakeId });
   return json(200, { ok: true, message_ids: messageIds });
+}
+
+/**
+ * Lines that actually reached Telegram. A repeat (already_sent) does not call
+ * this. A failure here does not fail the send: the message is already in the chat.
+ */
+async function recordTranscript(
+  deps: AppDeps,
+  scope: string,
+  chatId: string,
+  threadId: number | "invalid" | null,
+  parts: readonly string[],
+  messageIds: readonly number[],
+): Promise<void> {
+  if (!deps.config.sharedTranscript || !deps.transcript || messageIds.length === 0) return;
+  const thread = typeof threadId === "number" ? threadId : null;
+  const date = Math.floor(deps.now() / 1000);
+  for (let index = 0; index < messageIds.length; index += 1) {
+    const messageId = messageIds[index];
+    const text = parts[index];
+    if (typeof messageId !== "number" || typeof text !== "string") continue;
+    const entry = botTranscriptEntry({
+      config: deps.config,
+      messageId,
+      text,
+      threadId: thread,
+      date,
+    });
+    if (!entry) continue;
+    try {
+      await deps.transcript.push(scope, entry, TRANSCRIPT_LIMIT);
+    } catch (err) {
+      deps.log({
+        event: "transcript_failed",
+        chat_id: chatId,
+        error: err instanceof Error ? err.name : "error",
+      });
+      return;
+    }
+  }
 }
 
 /** A repeat of a send we already own. Never sends again. */

@@ -7,8 +7,9 @@ import { forwardToGrok } from "./grok.js";
 import { json, readLimitedBody } from "./http.js";
 import { buildWakeEvent, toContextMessage } from "./payload.js";
 import { MESSAGE_CLAIM_TTL_MS, rateChatKey, rateUserKey, scopeKey } from "./store.js";
+import { TRANSCRIPT_LIMIT } from "./transcript.js";
 import { fastGreetingReply } from "./text.js";
-import { TELEGRAM_SECRET_HEADER, type TelegramMessage, type TelegramUpdate, type TypingStart } from "./types.js";
+import { TELEGRAM_SECRET_HEADER, type ContextMessage, type TelegramMessage, type TelegramUpdate, type TypingStart } from "./types.js";
 
 export async function handleWebhook(request: Request, deps: AppDeps): Promise<Response> {
   // Empty, too short, or outside Telegram's secret_token charset all fail closed.
@@ -126,10 +127,7 @@ async function handleClaimedUpdate(
   const threadId = topicThreadId(message);
   const scope = scopeKey(chatId, threadId);
   const contextMessage = toContextMessage(message);
-  let shortTerm: Awaited<ReturnType<AppDeps["store"]["pushContext"]>> = [];
-  if (contextMessage) {
-    shortTerm = await deps.store.pushContext(scope, contextMessage, deps.config.contextLimit);
-  }
+  const shortTerm = await rememberContext(deps, scope, chatId, contextMessage);
 
   const address = classifyAddress(message, deps.config);
   if (!address.addressed || !address.how) {
@@ -230,6 +228,36 @@ async function handleClaimedUpdate(
 
   runInBackground(deps, "wake_background_failed", () => deliverWake(deps, message, session, wake, chatId, threadId));
   return json(200, { ok: true });
+}
+
+/**
+ * Local context always updates, so a transcript miss still has this bridge's
+ * own human lines. When the shared transcript is on, its window wins: that is
+ * the one that also holds the other bots' replies.
+ */
+async function rememberContext(
+  deps: AppDeps,
+  scope: string,
+  chatId: string,
+  contextMessage: ContextMessage | null,
+): Promise<ContextMessage[]> {
+  if (!contextMessage) return [];
+  const local = await deps.store.pushContext(scope, contextMessage, deps.config.contextLimit);
+  if (!deps.config.sharedTranscript || !deps.transcript) return local;
+  try {
+    return await deps.transcript.push(
+      scope,
+      contextMessage,
+      Math.min(deps.config.contextLimit, TRANSCRIPT_LIMIT),
+    );
+  } catch (err) {
+    deps.log({
+      event: "transcript_failed",
+      chat_id: chatId,
+      error: err instanceof Error ? err.name : "error",
+    });
+    return local;
+  }
 }
 
 /**
