@@ -53,6 +53,11 @@ export interface TelegramMessage {
   is_automatic_forward?: boolean;
   sender_chat?: TelegramChat;
   reply_to_message?: TelegramMessage;
+  forward_origin?: unknown;
+  forward_date?: number;
+  forward_from?: TelegramUser;
+  forward_from_chat?: TelegramChat;
+  forward_sender_name?: string;
   migrate_to_chat_id?: number;
   migrate_from_chat_id?: number;
   photo?: unknown[];
@@ -66,6 +71,7 @@ export interface TelegramMessage {
   contact?: unknown;
   location?: unknown;
   poll?: unknown;
+  media_group_id?: string;
 }
 
 export interface TelegramUpdate {
@@ -84,18 +90,91 @@ export interface PublicUser {
   is_bot: boolean;
 }
 
+export interface StoredFileRef {
+  kind: string;
+  file_id: string;
+  size: number | null;
+  file_name: string | null;
+  mime_type: string | null;
+  width: number | null;
+  height: number | null;
+  duration: number | null;
+}
+
 export interface ContextMessage {
   message_id: number;
   text: string;
   date: number | null;
   message_thread_id: number | null;
   from: PublicUser | null;
+  /**
+   * Inbound file refs kept in the transcript so a later wake can sign
+   * download URLs. Never copied into short_term as-is (file_id stays internal).
+   */
+  files?: StoredFileRef[];
+  media_group_id?: string;
 }
 
 export interface ReplyTo {
   message_id: number;
   text: string;
   from: PublicUser | null;
+  files: WakeFile[];
+}
+
+/** Where a forwarded message came from. Display names only; never an id. */
+export interface ForwardOrigin {
+  type: string;
+  from_name: string | null;
+  from_username: string | null;
+  date: number | null;
+}
+
+/** One message of a burst, as the routine sees it. */
+export interface BatchMessage {
+  message_id: number;
+  date: number | null;
+  text: string;
+  media: string[];
+  files: WakeFile[];
+  forward_origin: ForwardOrigin | null;
+  reply_to_message_id: number | null;
+  media_group_id?: string | null;
+}
+
+/**
+ * Present when several owner messages were sent in a burst and arrive as one
+ * wake. `message` is the first message that addressed this bot (or the first
+ * one); `messages` holds all of them, oldest first, including that one.
+ */
+export interface WakeBatch {
+  size: number;
+  primary_message_id: number;
+  messages: BatchMessage[];
+  /** Messages left out because the payload size budget ran out. */
+  omitted: number;
+}
+
+/**
+ * Files the same sender sent earlier in this chat/topic, still inside the
+ * focus window, that are not already on message or batch. Signed for this wake.
+ */
+export interface WakeRecentMedia {
+  messages: BatchMessage[];
+  omitted: number;
+}
+
+export interface WakeFile {
+  kind: string;
+  file_name: string | null;
+  mime_type: string | null;
+  size: number | null;
+  width: number | null;
+  height: number | null;
+  duration: number | null;
+  /** GET with the reply token as bearer. Null when the file is over MAX_FILE_BYTES. */
+  download_url: string | null;
+  skipped: "too_large" | null;
 }
 
 export interface WakeReply {
@@ -103,6 +182,7 @@ export interface WakeReply {
   expires_at: string;
   wake_id: string;
   send_url: string;
+  send_file_url: string;
   typing_stop_url: string;
   heartbeat_url: string;
   chat_id: string;
@@ -116,7 +196,7 @@ export interface WakeEvent {
   update_id: number;
   timestamp: string;
   edited: boolean;
-  addressed_how: "private" | "mention" | "command" | "reply";
+  addressed_how: "private" | "mention" | "command" | "reply" | "name" | "ambient";
   command: string | null;
   chat: {
     id: string;
@@ -131,8 +211,21 @@ export interface WakeEvent {
     date: number | null;
     message_thread_id: number | null;
     media: string[];
+    /** Files on this message. Empty when there are none. Each download_url needs the reply token. */
+    files: WakeFile[];
     reply_to: ReplyTo | null;
+    /** Null unless the message was forwarded from somewhere else. */
+    forward_origin: ForwardOrigin | null;
+    media_group_id?: string | null;
   };
+  /** Only present when the wake carries a burst of several messages. */
+  batch?: WakeBatch;
+  /**
+   * Earlier files from the same sender in the focus window, not already on
+   * message or batch. After batch in the JSON so a truncated body still has them
+   * before short_term.
+   */
+  recent_media?: WakeRecentMedia;
   short_term: ContextMessage[];
   reply: WakeReply;
 }

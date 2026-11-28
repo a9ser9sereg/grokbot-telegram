@@ -1,5 +1,9 @@
-import { cleanText } from "./text.js";
+import { parseWakeNames, type WakeNames } from "./names.js";
+import { cleanLabel, cleanText } from "./text.js";
 import { DEFAULT_WAKE_COMMANDS, TELEGRAM_REACTION_EMOJI } from "./types.js";
+
+/** Telegram lets a bot download 20 MB. The same cap keeps an upload inside a Worker's memory. */
+export const MAX_FILE_BYTES_LIMIT = 20 * 1024 * 1024;
 
 export interface Config {
   telegramBotToken: string;
@@ -14,6 +18,38 @@ export interface Config {
   allowlistUserIds: ReadonlySet<string>;
   allowlistChatIds: ReadonlySet<string>;
   wakeCommands: ReadonlySet<string>;
+  /** Whole-word names that address this bot in a group. Empty means the path is off. */
+  wakeNames: WakeNames;
+  /** Whole-word group wake words. Every bridge that lists one wakes on it. */
+  wakeAllNames: WakeNames;
+  /** Other bots' names. A match means this message is for someone else. */
+  peerWakeNames: WakeNames;
+  /** Other bots' Telegram usernames, without @, lowercased. Only these @mentions count as another bot. */
+  peerBotUsernames: ReadonlySet<string>;
+  /** Other bots' Telegram user ids. A reply to one of these is for that bot, even if is_bot is missing. */
+  peerBotIds: ReadonlySet<string>;
+  /** Telegram user ids whose group messages wake bots even with no explicit address. */
+  wakeOnAnyFrom: ReadonlySet<string>;
+  /** How long a one-bot conversation stays the focus. Seconds. */
+  focusWindowSeconds: number;
+  /**
+   * Owner burst window in ms: after the first owner message the bridge waits
+   * this long (restarting on each new owner message) so the whole burst is one
+   * wake. 0 turns batching off and every message wakes on its own.
+   */
+  batchWindowMs: number;
+  /** Hard cap on one burst, measured from its first message. Ms. */
+  batchMaxMs: number;
+  /** Most messages kept in one burst; the next one starts a new burst. */
+  batchMaxMessages: number;
+  /** Label written on this bot's transcript lines. Empty falls back to the username. */
+  botDisplayName: string;
+  /**
+   * When true, short_term is read from the shared transcript. On Workers that
+   * also needs the TRANSCRIPT binding. The env name is not the binding name:
+   * a var and a binding cannot share one name.
+   */
+  sharedTranscript: boolean;
   replyTokenTtlSeconds: number;
   typingRefreshMs: number;
   /** Initial lease per wake; each interim /send or heartbeat renews it from "now". */
@@ -33,6 +69,8 @@ export interface Config {
   fastGreeting: boolean;
   outboundApiKey: string | null;
   maxBodyBytes: number;
+  /** Largest file the bridge downloads from Telegram or uploads to it, in bytes. Telegram's own getFile limit is 20 MB. */
+  maxFileBytes: number;
   dedupeTtlMs: number;
   allowInsecureWebhook: boolean;
   /** Names of settings that were present but rejected. Never contains values. */
@@ -144,6 +182,27 @@ export function normalizePublicBaseUrl(raw: string): string {
   return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
 }
 
+/** Comma-separated Telegram usernames. A leading @ is ignored. Invalid tokens are skipped. */
+export function parseBotUsernames(raw: string, problems: string[], problemKey: string): ReadonlySet<string> {
+  const names = new Set<string>();
+  if (!raw.trim()) return names;
+  let invalid = false;
+  let count = 0;
+  for (const part of raw.split(",")) {
+    const token = part.trim().replace(/^@/, "");
+    if (!token) continue;
+    count += 1;
+    if (count > 32 || !/^[A-Za-z0-9_]{1,32}$/.test(token)) {
+      invalid = true;
+      if (count > 32) break;
+      continue;
+    }
+    names.add(token.toLowerCase());
+  }
+  if (invalid) problems.push(problemKey);
+  return names;
+}
+
 export function parseCommandList(raw: string): string[] {
   const names: string[] = [];
   const source = raw.trim() ? raw : DEFAULT_WAKE_COMMANDS.join(",");
@@ -191,6 +250,18 @@ export function loadConfig(env: EnvSource): Config {
   const typingMaxMs = readBoundedInt(env, "TYPING_MAX_MS", 1_800_000, 60_000, 7_200_000);
   const typingLeaseMs = Math.min(typingMaxMs, readBoundedInt(env, "TYPING_LEASE_MS", 600_000, 60_000, 3_600_000));
   const progressReaction = parseReaction(readString(env, "PROGRESS_REACTION"), problems);
+  const batchWindowMs = readBoundedInt(env, "BATCH_WINDOW_SECONDS", 4, 0, 15) * 1000;
+  const batchMaxMs = Math.max(batchWindowMs, readBoundedInt(env, "BATCH_MAX_SECONDS", 20, 1, 25) * 1000);
+  const wakeNames = parseWakeNames(readString(env, "WAKE_NAMES"), problems, "WAKE_NAMES");
+  const wakeAllNames = parseWakeNames(readString(env, "WAKE_ALL_NAMES"), problems, "WAKE_ALL_NAMES");
+  const peerWakeNames = parseWakeNames(readString(env, "PEER_WAKE_NAMES"), problems, "PEER_WAKE_NAMES");
+  const peerBotUsernames = parseBotUsernames(readString(env, "PEER_BOT_USERNAMES"), problems, "PEER_BOT_USERNAMES");
+  const rejectedPeerIds: string[] = [];
+  const peerBotIds = new Set(parseIdList(readString(env, "PEER_BOT_IDS"), rejectedPeerIds));
+  if (rejectedPeerIds.length > 0) problems.push("PEER_BOT_IDS");
+  const rejectedAmbient: string[] = [];
+  const wakeOnAnyFrom = new Set(parseIdList(readString(env, "WAKE_ON_ANY_FROM"), rejectedAmbient));
+  if (rejectedAmbient.length > 0) problems.push("WAKE_ON_ANY_FROM");
   return {
     telegramBotToken: readString(env, "TELEGRAM_BOT_TOKEN"),
     telegramWebhookSecret: isValidWebhookSecret(webhookSecret) ? webhookSecret : "",
@@ -204,6 +275,18 @@ export function loadConfig(env: EnvSource): Config {
     allowlistUserIds,
     allowlistChatIds,
     wakeCommands: new Set(parseCommandList(readString(env, "WAKE_COMMANDS"))),
+    wakeNames,
+    wakeAllNames,
+    peerWakeNames,
+    peerBotUsernames,
+    peerBotIds,
+    wakeOnAnyFrom,
+    focusWindowSeconds: readBoundedInt(env, "FOCUS_WINDOW_SECONDS", 600, 0, 7 * 24 * 3600),
+    batchWindowMs,
+    batchMaxMs,
+    batchMaxMessages: readBoundedInt(env, "BATCH_MAX_MESSAGES", 25, 1, 40),
+    botDisplayName: cleanLabel(readString(env, "BOT_DISPLAY_NAME")) ?? "",
+    sharedTranscript: readBool(env, "SHARED_TRANSCRIPT"),
     replyTokenTtlSeconds: readBoundedInt(env, "REPLY_TOKEN_TTL_SECONDS", 1800, 60, 3600),
     typingRefreshMs,
     typingLeaseMs,
@@ -218,6 +301,7 @@ export function loadConfig(env: EnvSource): Config {
     fastGreeting: readBool(env, "FAST_GREETING"),
     outboundApiKey: outbound.length >= MIN_OUTBOUND_KEY_LENGTH ? outbound : null,
     maxBodyBytes: Math.max(1024, readInt(env, "MAX_BODY_BYTES", 1_000_000)),
+    maxFileBytes: readBoundedInt(env, "MAX_FILE_BYTES", MAX_FILE_BYTES_LIMIT, 1024, MAX_FILE_BYTES_LIMIT),
     dedupeTtlMs: Math.max(1000, readInt(env, "DEDUPE_TTL_MS", 86_400_000)),
     allowInsecureWebhook,
     problems,

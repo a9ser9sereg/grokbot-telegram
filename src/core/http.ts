@@ -46,6 +46,39 @@ export async function readLimitedBody(
   return { ok: true, text: new TextDecoder().decode(buffer) };
 }
 
+export async function readLimitedBytes(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; response: Response }> {
+  const tooLarge = { ok: false as const, response: json(413, { ok: false, error: "file_too_large", max_bytes: maxBytes }) };
+  const declared = request.headers.get("content-length");
+  if (declared) {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > maxBytes) return tooLarge;
+  }
+  if (!request.body) return { ok: true, bytes: new Uint8Array(0) };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return tooLarge;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes };
+}
+
 /**
  * Error codes that mean the request never reached the server: name lookup,
  * connect, or the TLS handshake failed before any body was written.

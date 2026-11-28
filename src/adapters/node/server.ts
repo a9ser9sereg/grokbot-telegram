@@ -75,7 +75,9 @@ export async function startNodeServer(options: {
   });
   const server = createServer(async (req, res) => {
     try {
-      const request = await nodeRequestToWeb(req, deps.config.maxBodyBytes);
+      // A file upload is raw bytes, so it gets the file cap; every other route keeps the small body cap.
+      const isFileUpload = req.method === "POST" && (req.url ?? "").split("?")[0]?.replace(/\/+$/, "").endsWith("/send/file");
+      const request = await nodeRequestToWeb(req, isFileUpload ? deps.config.maxFileBytes : deps.config.maxBodyBytes);
       const response = await handleRequest(request, deps);
       await writeNodeResponse(res, response);
     } catch (err) {
@@ -129,6 +131,10 @@ if (isMain) {
   const fatal = fatalConfigProblems(config);
   if (config.problems.length > 0) {
     console.error(JSON.stringify({ event: "config_problems", settings: config.problems }));
+  }
+  if (config.sharedTranscript) {
+    // The shared buffer is a Workers binding. A Node process keeps its own context only.
+    console.error(JSON.stringify({ event: "shared_transcript_ignored", reason: "workers_binding_only" }));
   }
   if (fatal.length > 0) {
     // Fail closed: without a valid webhook secret anyone could post fake updates.

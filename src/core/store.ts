@@ -1,3 +1,14 @@
+import {
+  applyBurstAdd,
+  emptyBurstState,
+  evaluateClaim,
+  type Burst,
+  type BurstClaim,
+  type BurstConfig,
+  type BurstJoin,
+  type BurstOutcome,
+  type BurstState,
+} from "./burst.js";
 import type { ContextMessage, TypingScope } from "./types.js";
 import { scopeDeadline } from "./typing.js";
 
@@ -33,6 +44,27 @@ export interface Store {
   /** Drop a claim after a send that definitely did not go out, so it can be tried again. */
   releaseSend(key: string): Promise<void>;
   isWakeClosed(wakeId: string, now: number): Promise<boolean>;
+  /**
+   * Add one owner message to the scope's burst (see burst.ts). Atomic per
+   * scope: the burst is opened, extended, split or discarded in one step.
+   */
+  burstAdd(
+    scopeKey: string,
+    join: BurstJoin,
+    now: number,
+    config: BurstConfig,
+    ids: { burst: string; wake: string },
+  ): Promise<BurstOutcome>;
+  /**
+   * A waiter asks for its burst. "fired" hands the burst over exactly once:
+   * the first of any number of concurrent claims gets it, the rest get "gone".
+   */
+  burstClaim(scopeKey: string, burstId: string, now: number): Promise<BurstClaim>;
+  /**
+   * Forget this chat's local context and bursts (owner reset). Returns the wake
+   * ids of bursts that had already started a reaction, so the caller can stop them.
+   */
+  resetChat(chatId: string): Promise<{ cancelledWakeIds: string[] }>;
 }
 
 /**
@@ -118,6 +150,7 @@ export class MemoryStore implements Store {
   private readonly typing = new Map<string, TypingScope>();
   private readonly closedWakes = new Map<string, number>();
   private readonly sends = new Map<string, { until: number; record: SendRecord }>();
+  private readonly bursts = new Map<string, { state: BurstState; closed: Map<string, Burst> }>();
 
   async claimUpdate(updateId: number, now: number, ttlMs: number): Promise<"new" | "duplicate"> {
     this.pruneUpdates(now);
@@ -224,6 +257,51 @@ export class MemoryStore implements Store {
 
   async releaseSend(key: string): Promise<void> {
     this.sends.delete(key);
+  }
+
+  async burstAdd(
+    scopeKey: string,
+    join: BurstJoin,
+    now: number,
+    config: BurstConfig,
+    ids: { burst: string; wake: string },
+  ): Promise<BurstOutcome> {
+    const entry = this.bursts.get(scopeKey) ?? { state: emptyBurstState(), closed: new Map<string, Burst>() };
+    const result = applyBurstAdd(entry.state, join, now, config, ids);
+    entry.state = result.state;
+    for (const burst of result.closed) entry.closed.set(burst.id, burst);
+    this.bursts.set(scopeKey, entry);
+    return result.outcome;
+  }
+
+  async burstClaim(scopeKey: string, burstId: string, now: number): Promise<BurstClaim> {
+    const entry = this.bursts.get(scopeKey);
+    if (!entry) return { kind: "gone" };
+    const result = evaluateClaim(entry.state.open, entry.closed.get(burstId) ?? null, burstId, now);
+    if (result.kind === "fired") {
+      if (entry.closed.delete(burstId)) {
+        // Fired from the closed set.
+      } else if (entry.state.open?.id === burstId) {
+        entry.state = { ...entry.state, open: null };
+      }
+    }
+    return result;
+  }
+
+  async resetChat(chatId: string): Promise<{ cancelledWakeIds: string[] }> {
+    const prefix = `chat:${chatId}:thread:`;
+    const cancelledWakeIds: string[] = [];
+    for (const key of [...this.contexts.keys()]) {
+      if (key.startsWith(prefix)) this.contexts.delete(key);
+    }
+    for (const [key, entry] of [...this.bursts]) {
+      if (!key.startsWith(prefix)) continue;
+      for (const burst of [entry.state.open, ...entry.closed.values()]) {
+        if (burst?.wakeId) cancelledWakeIds.push(burst.wakeId);
+      }
+      this.bursts.delete(key);
+    }
+    return { cancelledWakeIds };
   }
 
   private pruneUpdates(now: number): void {

@@ -1,6 +1,7 @@
 import type { DoStorage } from "../src/adapters/cloudflare/do-storage.js";
 import { buildDeps, type AppDeps } from "../src/core/deps.js";
 import { handleRequest } from "../src/core/handler.js";
+import type { Transcript } from "../src/core/transcript.js";
 import type { TelegramUpdate } from "../src/core/types.js";
 
 export const NOW = 1_700_000_000_000;
@@ -17,6 +18,8 @@ export function testEnv(overrides: Record<string, string> = {}): Record<string, 
     PUBLIC_BASE_URL: "https://bridge.example",
     ALLOWLIST_USER_IDS: "42",
     ALLOWLIST_CHAT_IDS: "-500",
+    // Most tests send one message and expect one wake at once. Burst tests turn this on.
+    BATCH_WINDOW_SECONDS: "0",
     ...overrides,
   };
 }
@@ -78,21 +81,28 @@ export function defaultResponse(call: RecordedCall, count: number): Response {
 export function createTestApp(options: {
   env?: Record<string, string>;
   fetchImpl?: typeof fetch;
-  now?: number;
+  now?: number | (() => number);
   sleep?: (ms: number) => Promise<void>;
+  transcript?: Transcript | null;
+  log?: (event: Record<string, unknown>) => void;
 } = {}): { deps: AppDeps; tasks: Promise<unknown>[]; calls: RecordedCall[] } {
   const mock = createFetchMock();
   const tasks: Promise<unknown>[] = [];
   const deps = buildDeps({
     env: options.env ?? testEnv(),
     fetchImpl: options.fetchImpl ?? mock.fetchImpl,
-    now: () => options.now ?? NOW,
+    now: (() => {
+      const clock = options.now;
+      if (typeof clock === "function") return clock;
+      return () => clock ?? NOW;
+    })(),
     sleep: options.sleep ?? (async () => undefined),
+    transcript: options.transcript,
     waitUntil(promise) {
       tasks.push(promise);
     },
     typingMode: "once",
-    log: () => undefined,
+    log: options.log ?? (() => undefined),
   });
   return { deps, tasks, calls: mock.calls };
 }

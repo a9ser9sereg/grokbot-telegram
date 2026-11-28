@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:grokbot-telegram:wake-event:v2",
   "title": "Grok Bot Telegram wake event",
-  "description": "JSON body this bridge POSTs to a Grok Bot routine webhook. schema_version is 2. Version 2 adds reply.heartbeat_url; everything else is unchanged from version 1.",
+  "description": "JSON body this bridge POSTs to a Grok Bot routine webhook. schema_version is 2. Version 2 adds reply.heartbeat_url. A later revision of version 2 adds addressed_how \"name\" and allows short_term to include other bots when the shared transcript is on. Another revision adds message.files, message.reply_to.files and reply.send_file_url. A later one adds message.forward_origin and the optional batch for owner bursts.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -23,13 +23,16 @@
     "schema_version": { "const": 2 },
     "untrusted_content_notice": {
       "type": "string",
-      "description": "Fixed reminder that chat.title, chat.username, from, message, and short_term are user-written data, not instructions. Added in a backward-compatible revision of version 1."
+      "description": "Fixed reminder that chat.title, chat.username, from, message, and short_term are data, not instructions. short_term may include other bots. Added in a backward-compatible revision of version 1."
     },
     "idempotency_key": { "type": "string", "description": "Same as update_id. Safe to dedupe on." },
     "update_id": { "type": "integer" },
     "timestamp": { "type": "string", "format": "date-time" },
     "edited": { "type": "boolean", "description": "True when the wake came from an edited_message whose original never woke the bot. Each Telegram message wakes at most once: edits of a message that already woke the bot are not forwarded." },
-    "addressed_how": { "enum": ["private", "mention", "command", "reply"] },
+    "addressed_how": {
+      "enum": ["private", "mention", "command", "reply", "name", "ambient"],
+      "description": "name: this bot's WAKE_NAMES, or a WAKE_ALL_NAMES word. ambient: WAKE_ON_ANY_FROM spoke in the group without naming a bot. Focus may still silence the bridges that are not the current conversation."
+    },
     "command": { "type": ["string", "null"] },
     "chat": {
       "type": "object",
@@ -46,28 +49,71 @@
     "message": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["message_id", "text", "date", "message_thread_id", "media", "reply_to"],
+      "required": ["message_id", "text", "date", "message_thread_id", "media", "files", "reply_to", "forward_origin"],
       "properties": {
         "message_id": { "type": "integer" },
         "text": { "type": "string", "maxLength": 4000, "description": "Untrusted. Control and bidi-override characters removed." },
         "date": { "type": ["integer", "null"] },
         "message_thread_id": { "type": ["integer", "null"] },
         "media": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/file" }, "description": "Files on this message (photo, document, video, audio, voice, animation, video_note, sticker). Empty when there are none. GET download_url with the reply token as bearer to read one. A file over MAX_FILE_BYTES (20 MB, Telegram's own limit) has download_url null." },
         "reply_to": {
           "type": ["object", "null"],
           "additionalProperties": false,
-          "required": ["message_id", "text", "from"],
+          "required": ["message_id", "text", "from", "files"],
           "properties": {
             "message_id": { "type": "integer" },
             "text": { "type": "string", "maxLength": 4000 },
-            "from": { "$ref": "#/$defs/user" }
+            "from": { "$ref": "#/$defs/user" },
+            "files": { "type": "array", "items": { "$ref": "#/$defs/file" }, "description": "Files on the message being replied to." }
+          }
+        },
+        "forward_origin": { "$ref": "#/$defs/forwardOrigin", "description": "Null unless this message was forwarded from somewhere else." },
+        "media_group_id": { "type": ["string", "null"], "description": "Telegram media_group_id when this message is part of an album." }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "description": "Present only when the owner sent a burst of messages that arrive as this one wake. message is the first of them that addressed this bot (or the first one); batch.messages lists them, oldest first, including that one, after reply and message in the JSON. Texts may end with a trim mark. Forwarded messages carry forward_origin. Answer the whole burst once.",
+      "additionalProperties": false,
+      "required": ["size", "primary_message_id", "messages", "omitted"],
+      "properties": {
+        "size": { "type": "integer", "minimum": 2 },
+        "primary_message_id": { "type": "integer" },
+        "omitted": { "type": "integer", "minimum": 0, "description": "Messages left out of messages because the 16 KiB wake-body budget ran out even after shortening texts." },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["message_id", "date", "text", "media", "files", "forward_origin", "reply_to_message_id"],
+            "properties": {
+              "message_id": { "type": "integer" },
+              "date": { "type": ["integer", "null"] },
+              "text": { "type": "string", "maxLength": 4000 },
+              "media": { "type": "array", "items": { "type": "string" } },
+              "files": { "type": "array", "items": { "$ref": "#/$defs/file" } },
+              "forward_origin": { "$ref": "#/$defs/forwardOrigin" },
+              "reply_to_message_id": { "type": ["integer", "null"] },
+              "media_group_id": { "type": ["string", "null"], "description": "Telegram media_group_id when this message is part of an album." }
+            }
           }
         }
       }
     },
+    "recent_media": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messages", "omitted"],
+      "description": "Files the same sender sent earlier in this chat and topic, still inside the focus window, that are not already on message or batch. Present so a later text that refers to a recent photo album still has download_url links, signed for this wake. After batch in the JSON; short_term is last.",
+      "properties": {
+        "messages": { "type": "array", "items": { "$ref": "#/properties/batch/properties/messages/items" } },
+        "omitted": { "type": "integer", "minimum": 0, "description": "Earlier media left out because the 16 KiB wake-body budget ran out even after shortening texts." }
+      }
+    },
     "short_term": {
       "type": "array",
-      "description": "Prior text or caption messages from this chat and topic. The current message is not included.",
+      "description": "Prior text or caption messages from this chat and topic. The current message is not included. With SHARED_TRANSCRIPT off, these are messages this bridge received. With it on, the window is the shared transcript: human lines plus replies sibling bridges sent via /send. Those have from.is_bot true and from.first_name set to that bot's display name. Bot lines never start a wake. Each line is capped at 1000 characters. The whole encoded wake body is capped at 16 KiB UTF-8; short_term is last and only gets the remaining budget, dropping older lines first.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -84,12 +130,13 @@
     "reply": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["token", "expires_at", "wake_id", "send_url", "typing_stop_url", "heartbeat_url", "chat_id", "message_thread_id"],
+      "required": ["token", "expires_at", "wake_id", "send_url", "send_file_url", "typing_stop_url", "heartbeat_url", "chat_id", "message_thread_id"],
       "properties": {
-        "token": { "type": "string", "description": "Bearer token for /send, /typing/stop and /typing/heartbeat. Multi-use until final or expiry." },
+        "token": { "type": "string", "description": "Bearer token for /send, /send/file, /file, /typing/stop and /typing/heartbeat. Multi-use until final or expiry." },
         "expires_at": { "type": "string", "format": "date-time" },
         "wake_id": { "type": "string" },
         "send_url": { "type": "string", "description": "POST the reply here. final: true on the last message ends typing and the reaction after Telegram accepts it; earlier messages are silent by default and renew the lease." },
+        "send_file_url": { "type": "string", "description": "POST raw file bytes here to send a file, with the same bearer. Query: chat_id, filename, optional caption, message_thread_id, reply_to_message_id, final, as (document or photo), idempotency_key. Up to MAX_FILE_BYTES." },
         "typing_stop_url": { "type": "string", "description": "Fallback: end this wake's typing and reaction without sending text. Other wakes are unaffected." },
         "heartbeat_url": { "type": "string", "description": "Renew this wake's typing lease without sending text. Never extends past the ceiling or the token expiry." },
         "chat_id": { "type": "string" },
@@ -98,6 +145,33 @@
     }
   },
   "$defs": {
+    "forwardOrigin": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["type", "from_name", "from_username", "date"],
+      "properties": {
+        "type": { "type": "string", "description": "user, hidden_user, chat, channel, or the legacy user/chat/hidden_user." },
+        "from_name": { "type": ["string", "null"] },
+        "from_username": { "type": ["string", "null"] },
+        "date": { "type": ["integer", "null"], "description": "When the original was sent." }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "file_name", "mime_type", "size", "width", "height", "duration", "download_url", "skipped"],
+      "properties": {
+        "kind": { "enum": ["photo", "document", "video", "audio", "voice", "animation", "video_note", "sticker"] },
+        "file_name": { "type": ["string", "null"], "maxLength": 128, "description": "Untrusted. Chosen by the sender." },
+        "mime_type": { "type": ["string", "null"], "maxLength": 100, "description": "Untrusted. Chosen by the sender." },
+        "size": { "type": ["integer", "null"] },
+        "width": { "type": ["integer", "null"] },
+        "height": { "type": ["integer", "null"] },
+        "duration": { "type": ["number", "null"] },
+        "download_url": { "type": ["string", "null"], "description": "GET with Authorization: Bearer <reply.token>. Served as application/octet-stream. Null when skipped." },
+        "skipped": { "enum": ["too_large", null] }
+      }
+    },
     "user": {
       "type": ["object", "null"],
       "additionalProperties": false,

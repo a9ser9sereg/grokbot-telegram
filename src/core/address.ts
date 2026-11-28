@@ -1,4 +1,5 @@
 import type { Config } from "./config.js";
+import { textHasWakeName } from "./names.js";
 import type { AddressResult, TelegramEntity, TelegramMessage } from "./types.js";
 
 export function messageText(message: TelegramMessage): string {
@@ -77,6 +78,50 @@ export function mentionsBot(
   return pattern.test(text);
 }
 
+/**
+ * @usernames that stand on their own, lowercased.
+ * The character before @ must be the start of the text or not a letter, number,
+ * or underscore, so user@yandex.ru is an email and not a mention.
+ */
+export function mentionedUsernames(text: string): string[] {
+  const found = text.matchAll(/(?:^|[^\p{L}\p{N}_])@([A-Za-z0-9_]{1,32})(?![A-Za-z0-9_])/gu);
+  return [...found].map((match) => (match[1] ?? "").toLowerCase()).filter((name) => name.length > 0);
+}
+
+/** A mention of a username in `peerUsernames`. Emails and other @handles do not count. */
+export function mentionsOtherBot(text: string, peerUsernames: ReadonlySet<string>): boolean {
+  if (peerUsernames.size === 0) return false;
+  return mentionedUsernames(text).some((name) => peerUsernames.has(name));
+}
+
+/** Peer usernames and ids used to recognise another bot in a reply parent. */
+export type PeerBotConfig = Pick<
+  Config,
+  "telegramBotUsername" | "telegramBotId" | "peerBotUsernames" | "peerBotIds"
+>;
+
+/** Reply target when the parent was sent by a bot, or by a known peer (Telegram sometimes omits is_bot). */
+export function replyToBot(
+  message: TelegramMessage,
+  peers?: Pick<Config, "peerBotUsernames" | "peerBotIds">,
+): { id: string; username: string | null } | null {
+  const from = message.reply_to_message?.from;
+  if (!from) return null;
+  const username = from.username?.toLowerCase() ?? null;
+  const knownPeer = Boolean(
+    peers && (
+      (username && peers.peerBotUsernames.has(username)) ||
+      peers.peerBotIds.has(String(from.id))
+    ),
+  );
+  if (from.is_bot !== true && !knownPeer) return null;
+  return { id: String(from.id), username: from.username ?? null };
+}
+
+export function isReplyToOtherBot(message: TelegramMessage, config: PeerBotConfig): boolean {
+  return replyToBot(message, config) !== null && !isReplyToBot(message, config);
+}
+
 export function isReplyToBot(
   message: TelegramMessage,
   config: Pick<Config, "telegramBotUsername" | "telegramBotId">,
@@ -91,7 +136,7 @@ export function isReplyToBot(
 
 export function classifyAddress(
   message: TelegramMessage,
-  config: Pick<Config, "telegramBotUsername" | "telegramBotId" | "wakeCommands">,
+  config: Pick<Config, "telegramBotUsername" | "telegramBotId" | "wakeCommands" | "wakeNames" | "wakeAllNames">,
 ): AddressResult {
   const text = messageText(message);
   const entities = messageEntities(message);
@@ -103,6 +148,8 @@ export function classifyAddress(
     return { addressed: true, how: "private", command: commandName };
   }
 
+  // Existing paths keep their addressed_how. A spoken name is only the reason
+  // when none of those matched.
   if (configuredCommand && commandName) {
     return { addressed: true, how: "command", command: commandName };
   }
@@ -111,6 +158,9 @@ export function classifyAddress(
   }
   if (isReplyToBot(message, config)) {
     return { addressed: true, how: "reply", command: commandName };
+  }
+  if (textHasWakeName(text, config.wakeNames) || textHasWakeName(text, config.wakeAllNames)) {
+    return { addressed: true, how: "name", command: commandName };
   }
   return { addressed: false, how: null, command: commandName };
 }

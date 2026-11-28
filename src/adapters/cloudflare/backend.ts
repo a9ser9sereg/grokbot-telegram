@@ -1,3 +1,4 @@
+import type { BurstClaim, BurstOutcome } from "../../core/burst.js";
 import type { ContextMessage } from "../../core/types.js";
 import { chatIdFromRateKey, chatIdFromScope, normalizeSendRecord, type Store } from "../../core/store.js";
 import { normalizeScope, type TypingController } from "../../core/typing.js";
@@ -96,6 +97,36 @@ export function createDurableBackend(namespace: DoNamespace): { store: Store; ty
     },
     async releaseSend(key) {
       await call(namespace, "dedupe", { op: "send.release", sendKey: key });
+    },
+    async burstAdd(scope, join, now, config, ids) {
+      const result = await call(namespace, chatObjectName(chatIdFromScope(scope)), {
+        op: "burst.add",
+        scopeKey: scope,
+        join,
+        now,
+        burstConfig: config,
+        ids,
+      });
+      if (!result.outcome || typeof result.outcome !== "object") throw new Error("burst_add_failed");
+      return result.outcome as BurstOutcome;
+    },
+    async burstClaim(scope, burstId, now) {
+      const result = await call(namespace, chatObjectName(chatIdFromScope(scope)), {
+        op: "burst.claim",
+        scopeKey: scope,
+        burstId,
+        now,
+      });
+      const claim = result.claim as BurstClaim | undefined;
+      return claim && typeof claim === "object" && "kind" in claim ? claim : { kind: "gone" };
+    },
+    async resetChat(chatId) {
+      const result = await call(namespace, chatObjectName(chatId), { op: "chat.reset", chatId });
+      return {
+        cancelledWakeIds: Array.isArray(result.cancelledWakeIds)
+          ? result.cancelledWakeIds.filter((id): id is string => typeof id === "string")
+          : [],
+      };
     },
   };
 
