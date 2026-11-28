@@ -3,6 +3,8 @@ import { CONTEXT_MAX_AGE_SECONDS, chatIdFromScope } from "./store.js";
 import { cleanLabel, cleanText } from "./text.js";
 import type { ContextMessage, PublicUser } from "./types.js";
 import { CONTEXT_TEXT_LIMIT } from "./payload.js";
+import { isFileId, type FileKind, type FileRef } from "./files.js";
+import type { StoredFileRef } from "./types.js";
 
 /**
  * Shared per-chat history for several bridges in one Telegram group.
@@ -60,6 +62,42 @@ export interface Transcript {
   reset(scopeKey: string, floorMessageId: number): Promise<{ applied: boolean }>;
 }
 
+
+const FILE_KINDS = new Set(["photo", "document", "video", "audio", "voice", "animation", "video_note", "sticker"]);
+
+function normalizeStoredFile(value: unknown): FileRef | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<StoredFileRef>;
+  if (!isFileId(raw.file_id)) return null;
+  if (typeof raw.kind !== "string" || !FILE_KINDS.has(raw.kind)) return null;
+  const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+  const str = (v: unknown, max: number) => {
+    const cleaned = cleanLabel(typeof v === "string" ? v : undefined, max);
+    return cleaned ? cleaned : null;
+  };
+  return {
+    kind: raw.kind as FileKind,
+    file_id: raw.file_id,
+    size: num(raw.size),
+    file_name: str(raw.file_name, 128),
+    mime_type: str(raw.mime_type, 100),
+    width: num(raw.width),
+    height: num(raw.height),
+    duration: num(raw.duration),
+  };
+}
+
+function normalizeStoredFiles(value: unknown): FileRef[] {
+  if (!Array.isArray(value)) return [];
+  const out: FileRef[] = [];
+  for (const item of value) {
+    const ref = normalizeStoredFile(item);
+    if (ref) out.push(ref);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 export function normalizeTranscriptMessage(value: unknown): TranscriptEntry | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Partial<TranscriptEntry>;
@@ -81,6 +119,11 @@ export function normalizeTranscriptMessage(value: unknown): TranscriptEntry | nu
   }
   const replyUser = cleanLabel(typeof raw.reply_to_bot_username === "string" ? raw.reply_to_bot_username : undefined, 32);
   if (replyUser) entry.reply_to_bot_username = replyUser;
+  const files = normalizeStoredFiles(raw.files);
+  if (files.length > 0) entry.files = files;
+  if (typeof raw.media_group_id === "string" && raw.media_group_id.length > 0 && raw.media_group_id.length <= 128) {
+    entry.media_group_id = raw.media_group_id;
+  }
   return entry;
 }
 

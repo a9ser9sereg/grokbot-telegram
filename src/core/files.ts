@@ -121,3 +121,41 @@ export async function wakeFiles(options: {
   }
   return out;
 }
+
+/** Sign already-extracted file refs for this wake. Used for recent_media. */
+export async function wakeFilesFromRefs(
+  refs: FileRef[],
+  options: Omit<Parameters<typeof wakeFiles>[0], "message">,
+): Promise<WakeFile[]> {
+  const out: WakeFile[] = [];
+  for (const ref of refs) {
+    const tooLarge = ref.size !== null && ref.size > options.maxBytes;
+    let downloadUrl: string | null = null;
+    if (!tooLarge) {
+      const sig = await signFileLink(options.secret, options.chatId, options.wakeId, ref.file_id);
+      downloadUrl = `${joinUrl(options.base, options.prefix, "/file")}?id=${encodeURIComponent(ref.file_id)}&sig=${sig}`;
+    }
+    out.push({
+      kind: ref.kind,
+      file_name: ref.file_name,
+      mime_type: ref.mime_type,
+      size: ref.size,
+      width: ref.width,
+      height: ref.height,
+      duration: ref.duration,
+      download_url: downloadUrl,
+      skipped: tooLarge ? "too_large" : null,
+    });
+  }
+  return out;
+}
+
+/** Keep Telegram file metadata on a transcript line (no signed URL). */
+export function storedFiles(message: TelegramMessage, maxBytes: number): FileRef[] {
+  return extractFiles(message, maxBytes);
+}
+
+export function storedMediaGroupId(message: TelegramMessage): string | undefined {
+  const value = message.media_group_id;
+  return typeof value === "string" && value.length > 0 && value.length <= 128 ? value : undefined;
+}

@@ -71,6 +71,7 @@ export interface TelegramMessage {
   contact?: unknown;
   location?: unknown;
   poll?: unknown;
+  media_group_id?: string;
 }
 
 export interface TelegramUpdate {
@@ -89,12 +90,29 @@ export interface PublicUser {
   is_bot: boolean;
 }
 
+export interface StoredFileRef {
+  kind: string;
+  file_id: string;
+  size: number | null;
+  file_name: string | null;
+  mime_type: string | null;
+  width: number | null;
+  height: number | null;
+  duration: number | null;
+}
+
 export interface ContextMessage {
   message_id: number;
   text: string;
   date: number | null;
   message_thread_id: number | null;
   from: PublicUser | null;
+  /**
+   * Inbound file refs kept in the transcript so a later wake can sign
+   * download URLs. Never copied into short_term as-is (file_id stays internal).
+   */
+  files?: StoredFileRef[];
+  media_group_id?: string;
 }
 
 export interface ReplyTo {
@@ -121,6 +139,7 @@ export interface BatchMessage {
   files: WakeFile[];
   forward_origin: ForwardOrigin | null;
   reply_to_message_id: number | null;
+  media_group_id?: string | null;
 }
 
 /**
@@ -133,6 +152,15 @@ export interface WakeBatch {
   primary_message_id: number;
   messages: BatchMessage[];
   /** Messages left out because the payload size budget ran out. */
+  omitted: number;
+}
+
+/**
+ * Files the same sender sent earlier in this chat/topic, still inside the
+ * focus window, that are not already on message or batch. Signed for this wake.
+ */
+export interface WakeRecentMedia {
+  messages: BatchMessage[];
   omitted: number;
 }
 
@@ -188,9 +216,16 @@ export interface WakeEvent {
     reply_to: ReplyTo | null;
     /** Null unless the message was forwarded from somewhere else. */
     forward_origin: ForwardOrigin | null;
+    media_group_id?: string | null;
   };
   /** Only present when the wake carries a burst of several messages. */
   batch?: WakeBatch;
+  /**
+   * Earlier files from the same sender in the focus window, not already on
+   * message or batch. After batch in the JSON so a truncated body still has them
+   * before short_term.
+   */
+  recent_media?: WakeRecentMedia;
   short_term: ContextMessage[];
   reply: WakeReply;
 }
