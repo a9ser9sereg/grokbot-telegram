@@ -18,6 +18,8 @@ export function testEnv(overrides: Record<string, string> = {}): Record<string, 
     PUBLIC_BASE_URL: "https://bridge.example",
     ALLOWLIST_USER_IDS: "42",
     ALLOWLIST_CHAT_IDS: "-500",
+    // Most tests send one message and expect one wake at once. Burst tests turn this on.
+    BATCH_WINDOW_SECONDS: "0",
     ...overrides,
   };
 }
@@ -79,7 +81,7 @@ export function defaultResponse(call: RecordedCall, count: number): Response {
 export function createTestApp(options: {
   env?: Record<string, string>;
   fetchImpl?: typeof fetch;
-  now?: number;
+  now?: number | (() => number);
   sleep?: (ms: number) => Promise<void>;
   transcript?: Transcript | null;
   log?: (event: Record<string, unknown>) => void;
@@ -89,7 +91,11 @@ export function createTestApp(options: {
   const deps = buildDeps({
     env: options.env ?? testEnv(),
     fetchImpl: options.fetchImpl ?? mock.fetchImpl,
-    now: () => options.now ?? NOW,
+    now: (() => {
+      const clock = options.now;
+      if (typeof clock === "function") return clock;
+      return () => clock ?? NOW;
+    })(),
     sleep: options.sleep ?? (async () => undefined),
     transcript: options.transcript,
     waitUntil(promise) {

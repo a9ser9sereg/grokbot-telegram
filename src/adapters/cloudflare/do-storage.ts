@@ -10,6 +10,15 @@ import {
 } from "../../core/typing.js";
 import { createTelegramClient } from "../../core/telegram.js";
 import { collectSecrets, createLogger } from "../../core/log.js";
+import {
+  applyBurstAdd,
+  emptyBurstState,
+  evaluateClaim,
+  type Burst,
+  type BurstConfig,
+  type BurstJoin,
+  type BurstState,
+} from "../../core/burst.js";
 import { freshContext, normalizeSendRecord, type SendRecord } from "../../core/store.js";
 import type { ContextMessage, TypingScope, TypingStart } from "../../core/types.js";
 
@@ -45,6 +54,11 @@ interface DoOp {
   wakeId?: string | null;
   sendKey?: string;
   record?: SendRecord;
+  join?: BurstJoin;
+  burstConfig?: BurstConfig;
+  ids?: { burst: string; wake: string };
+  burstId?: string;
+  chatId?: string;
 }
 
 export async function handleDoFetch(
@@ -87,6 +101,12 @@ export async function handleDoFetch(
       return Response.json(await sendClaim(storage, body));
     case "send.finish":
       return Response.json(await sendFinish(storage, body));
+    case "burst.add":
+      return Response.json(await burstAdd(storage, body));
+    case "burst.claim":
+      return Response.json(await burstClaim(storage, body));
+    case "chat.reset":
+      return Response.json(await chatReset(storage, body));
     case "send.release":
       if (body.sendKey) await storage.delete(`send:${body.sendKey}`);
       return Response.json({ ok: true });
@@ -244,6 +264,83 @@ async function context(storage: DoStorage, body: DoOp): Promise<{ prior: Context
     await storage.put(key, [...prior, body.message].slice(-limit));
   }
   return { prior };
+}
+
+/**
+ * Bursts. The open burst and the recently seen message ids share `bo:<scope>`;
+ * a burst that stopped accepting messages moves to its own `bc:<scope>:<id>` so
+ * no single value grows past the per-value limit.
+ */
+const BURST_ORPHAN_MS = 120_000;
+
+function normalizeBurstState(value: unknown): BurstState {
+  if (!value || typeof value !== "object") return emptyBurstState();
+  const raw = value as Partial<BurstState>;
+  return {
+    open: raw.open && typeof raw.open === "object" ? raw.open : null,
+    seen: Array.isArray(raw.seen) ? raw.seen.filter((id): id is number => typeof id === "number") : [],
+  };
+}
+
+async function putBurstState(storage: DoStorage, key: string, state: BurstState): Promise<void> {
+  if (state.open || state.seen.length > 0) await storage.put(key, state);
+  else await storage.delete(key);
+}
+
+async function burstAdd(storage: DoStorage, body: DoOp): Promise<Record<string, unknown>> {
+  const scope = body.scopeKey;
+  if (!scope || !body.join || !body.burstConfig || !body.ids) return { ok: false, error: "bad_burst" };
+  const now = body.now ?? Date.now();
+  const key = `bo:${scope}`;
+  const state = normalizeBurstState(await storage.get<BurstState>(key));
+  const result = applyBurstAdd(state, body.join, now, body.burstConfig, body.ids);
+  for (const burst of result.closed) await storage.put(`bc:${scope}:${burst.id}`, burst);
+  await putBurstState(storage, key, result.state);
+  // A waiter that died leaves a closed burst behind. Nothing will fire it, so age it out.
+  const stale = await storage.list<Burst>({ prefix: "bc:", limit: 32 });
+  for (const [staleKey, burst] of stale) {
+    if (!burst || typeof burst.readyAt !== "number" || burst.readyAt + BURST_ORPHAN_MS <= now) await storage.delete(staleKey);
+  }
+  return { ok: true, outcome: result.outcome };
+}
+
+async function burstClaim(storage: DoStorage, body: DoOp): Promise<Record<string, unknown>> {
+  const scope = body.scopeKey;
+  if (!scope || !body.burstId) return { claim: { kind: "gone" } };
+  const now = body.now ?? Date.now();
+  const key = `bo:${scope}`;
+  const closedKey = `bc:${scope}:${body.burstId}`;
+  const state = normalizeBurstState(await storage.get<BurstState>(key));
+  const closed = (await storage.get<Burst>(closedKey)) ?? null;
+  const claim = evaluateClaim(state.open, closed, body.burstId, now);
+  if (claim.kind === "fired") {
+    if (closed) await storage.delete(closedKey);
+    else await putBurstState(storage, key, { ...state, open: null });
+  }
+  return { claim };
+}
+
+/** Owner reset: drop this chat's local context and every burst. */
+async function chatReset(storage: DoStorage, body: DoOp): Promise<{ cancelledWakeIds: string[] }> {
+  const chatId = body.chatId;
+  const cancelledWakeIds: string[] = [];
+  if (!chatId) return { cancelledWakeIds };
+  const scopePrefix = `chat:${chatId}:thread:`;
+  for (const key of (await storage.list<unknown>({ prefix: `ctx:${scopePrefix}`, limit: 1000 })).keys()) {
+    await storage.delete(key);
+  }
+  const open = await storage.list<BurstState>({ prefix: `bo:${scopePrefix}`, limit: 1000 });
+  for (const [key, state] of open) {
+    const wakeId = state?.open?.wakeId;
+    if (wakeId) cancelledWakeIds.push(wakeId);
+    await storage.delete(key);
+  }
+  const closed = await storage.list<Burst>({ prefix: `bc:${scopePrefix}`, limit: 1000 });
+  for (const [key, burst] of closed) {
+    if (burst?.wakeId) cancelledWakeIds.push(burst.wakeId);
+    await storage.delete(key);
+  }
+  return { cancelledWakeIds };
 }
 
 async function typingGet(storage: DoStorage, body: DoOp): Promise<{ scope: TypingScope | null }> {
