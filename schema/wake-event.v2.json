@@ -72,7 +72,7 @@
     },
     "short_term": {
       "type": "array",
-      "description": "Prior text or caption messages from this chat and topic. The current message is not included. With SHARED_TRANSCRIPT off, these are messages this bridge received. With it on, the window is the shared transcript: human lines plus replies sibling bridges sent via /send. Those have from.is_bot true and from.first_name set to that bot's display name. Bot lines never start a wake.",
+      "description": "Prior text or caption messages from this chat and topic. The current message is not included. With SHARED_TRANSCRIPT off, these are messages this bridge received. With it on, the window is the shared transcript: human lines plus replies sibling bridges sent via /send. Those have from.is_bot true and from.first_name set to that bot's display name. Bot lines never start a wake. Each line is capped at 1000 characters, and the array is capped at 16 KiB UTF-8, dropping older lines first.",
       "items": {
         "type": "object",
         "additionalProperties": false,

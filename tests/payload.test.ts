@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { encodeWakeBody } from "../src/core/grok.js";
+import { SHORT_TERM_BYTES_LIMIT, capShortTerm } from "../src/core/payload.js";
 import { cleanLabel, cleanText, truncateText } from "../src/core/text.js";
-import { SCHEMA_VERSION, type WakeEvent } from "../src/core/types.js";
-import { createTestApp, dmUpdate, groupUpdate, postUpdate } from "./helpers.js";
+import { SCHEMA_VERSION, type ContextMessage, type WakeEvent } from "../src/core/types.js";
+import { createTestApp, dmUpdate, groupUpdate, postUpdate, testEnv } from "./helpers.js";
 
 describe("untrusted content in the wake", () => {
   it("cannot close the <webhook_event> block and still parses to the same text", async () => {
@@ -65,5 +66,67 @@ describe("wake schema file", () => {
     expect(schema.properties.schema_version.const).toBe(payload.schema_version);
     expect(Object.keys(payload).filter((key) => key !== "untrusted_content_notice").sort()).toEqual([...schema.required].sort());
     expect(Object.keys(payload.reply).sort()).toEqual([...schema.properties.reply.required].sort());
+  });
+});
+
+describe("wake JSON layout and short_term budget", () => {
+  it("puts reply and the current message before short_term in the encoded body", async () => {
+    const app = createTestApp();
+    await postUpdate(app.deps, app.tasks, dmUpdate("hi"));
+    const payload = app.calls.find((item) => item.url.startsWith("https://grok.example/hook"))?.body as WakeEvent;
+    const keys = Object.keys(payload);
+    expect(keys.slice(0, 5)).toEqual(["schema_version", "reply", "chat", "from", "message"]);
+    expect(keys.indexOf("reply")).toBeLessThan(keys.indexOf("short_term"));
+    expect(keys.indexOf("message")).toBeLessThan(keys.indexOf("short_term"));
+    expect(keys.indexOf("reply")).toBeLessThan(keys.indexOf("untrusted_content_notice"));
+    const raw = encodeWakeBody(payload);
+    expect(raw.indexOf('"reply"')).toBeLessThan(raw.indexOf('"short_term"'));
+    expect(raw.indexOf('"token"')).toBeLessThan(raw.indexOf('"short_term"'));
+    const prefix = raw.slice(0, raw.indexOf('"short_term"'));
+    expect(prefix).toContain('"send_url"');
+    expect(prefix).toContain('"send_file_url"');
+    expect(new TextEncoder().encode(prefix).length).toBeLessThan(8 * 1024);
+  });
+
+  it("keeps the newest short_term lines under the UTF-8 budget, including a 20-line Cyrillic window", async () => {
+    const app = createTestApp({ env: testEnv({ CONTEXT_LIMIT: "20" }) });
+    const line = "я".repeat(1000);
+    for (let i = 1; i <= 20; i++) {
+      await postUpdate(app.deps, app.tasks, groupUpdate({ text: `${i}:${line}`, updateId: i }));
+    }
+    await postUpdate(
+      app.deps,
+      app.tasks,
+      groupUpdate({ text: "@testbot go", updateId: 21, entities: [{ type: "mention", offset: 0, length: 8 }] }),
+    );
+    const payload = app.calls.filter((item) => item.url.startsWith("https://grok.example/hook")).at(-1)?.body as WakeEvent;
+    const bytes = new TextEncoder().encode(JSON.stringify(payload.short_term)).length;
+    expect(bytes).toBeLessThanOrEqual(SHORT_TERM_BYTES_LIMIT);
+    expect(payload.short_term.length).toBeLessThan(20);
+    expect(payload.short_term.at(-1)?.text.startsWith("20:")).toBe(true);
+    const raw = encodeWakeBody(payload);
+    expect(raw.indexOf('"send_url"')).toBeLessThan(raw.indexOf('"short_term"'));
+    // Uncapped 20 x 1000 Cyrillic lines would overshoot the budget.
+    expect(new TextEncoder().encode("я".repeat(1000)).length * 20).toBeGreaterThan(SHORT_TERM_BYTES_LIMIT);
+  });
+
+  it("drops older lines and truncates the oldest kept text so the array fits a tight budget", () => {
+    const line = (message_id: number, text: string): ContextMessage => ({
+      message_id,
+      text,
+      date: 1,
+      message_thread_id: null,
+      from: { id: "42", username: "ada", first_name: "Ada", last_name: null, is_bot: false },
+    });
+    const items = [line(1, "A".repeat(80)), line(2, "B".repeat(80)), line(3, "newest-marker")];
+    const newestOnly = new TextEncoder().encode(JSON.stringify([items[2]])).length;
+    const twoNewest = new TextEncoder().encode(JSON.stringify(items.slice(1))).length;
+    const budget = newestOnly + 40;
+    expect(budget).toBeLessThan(twoNewest);
+    const kept = capShortTerm(items, budget);
+    expect(new TextEncoder().encode(JSON.stringify(kept)).length).toBeLessThanOrEqual(budget);
+    expect(kept.at(-1)?.text).toBe("newest-marker");
+    expect(kept.some((item) => item.message_id === 1)).toBe(false);
+    if (kept.length > 1) expect(kept[0]?.text.length).toBeLessThan(80);
   });
 });
