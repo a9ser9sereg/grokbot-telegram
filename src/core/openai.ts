@@ -23,7 +23,9 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   let text: string;
   try {
     const attachments = await readAttachments(deps, wake);
-    const response = await deps.fetchImpl("https://api.openai.com/v1/responses", {
+    // Call through a local binding: workerd rejects fetch() invoked as a method of another object.
+    const fetchImpl = deps.fetchImpl;
+    const response = await fetchImpl("https://api.openai.com/v1/responses", {
       method: "POST",
       headers: {
         "content-type": "application/json",
