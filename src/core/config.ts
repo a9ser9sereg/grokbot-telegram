@@ -12,6 +12,7 @@ export interface Config {
   telegramBotId: string | null;
   openaiModel: string;
   openaiApiKey: string;
+  githubDocumentToken: string;
   grokWebhookUrl: string;
   grokWebhookSenderKey: string;
   replyTokenSecret: string;
@@ -274,6 +275,7 @@ export function loadConfig(env: EnvSource): Config {
     telegramBotId: /^\d+$/.test(botId) ? botId : null,
     openaiModel,
     openaiApiKey: readString(env, "OPENAI_API_KEY"),
+    githubDocumentToken: readString(env, "GITHUB_DOCUMENT_TOKEN"),
     grokWebhookUrl,
     grokWebhookSenderKey: readString(env, "GROK_WEBHOOK_SENDER_KEY"),
     replyTokenSecret: replySecret.length >= MIN_REPLY_SECRET_LENGTH ? replySecret : "",

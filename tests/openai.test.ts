@@ -65,3 +65,50 @@ it.each([
     disable_notification: true,
   });
 });
+
+it.each([42, 17])("sends a real GitHub document only for the owner (sender %s)", async userId => {
+  const sha = "a".repeat(40);
+  const bytes = new Uint8Array(64).fill(87);
+  const api = "https://api.github.com/repos/";
+  const repo = "a9ser9sereg/work";
+  const mock = createFetchMock(call => {
+    if (call.url === "https://api.openai.com/v1/responses") {
+      const body = call.body as { tools?: { name: string }[] };
+      const tool = body.tools?.[0]?.name;
+      if (!tool) return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Файл недоступен." }] }] });
+      return Response.json({
+        output: [{
+          type: "function_call", name: tool, call_id: "call_1",
+          arguments: JSON.stringify(tool === "find_documents" ? { query: "оперативка pptx" } : { id: 0 }),
+        }],
+      });
+    }
+    if (call.url === `${api}${repo}/git/trees/HEAD?recursive=1`) {
+      return Response.json({ tree: [{ type: "blob", path: "Оперативка/Доклад.pptx", sha, size: bytes.length }] });
+    }
+    if (call.url === `${api}a9ser9sereg/it-vault/git/trees/HEAD?recursive=1`) return Response.json({ tree: [] });
+    if (call.url === `${api}${repo}/git/blobs/${sha}`) return new Response(bytes);
+    if (call.url.endsWith("/sendDocument")) return Response.json({ ok: true, result: { message_id: 200 } });
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({
+    fetchImpl: mock.fetchImpl,
+    env: testEnv({
+      OPENAI_MODEL: "test-model", OPENAI_API_KEY: "test-key", GITHUB_DOCUMENT_TOKEN: "github-secret",
+      WAKE_ON_ANY_FROM: "42", WAKE_NAMES: "Наоми",
+    }),
+  });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, пришли PDF или PPTX по оперативке.", userId }));
+  const sent = mock.calls.filter(call => call.url.endsWith("/sendDocument"));
+  expect(sent).toHaveLength(userId === 42 ? 1 : 0);
+  if (userId !== 42) {
+    expect(mock.calls.some(call => call.url.startsWith(api))).toBe(false);
+    return;
+  }
+  const upload = (sent[0]?.body as FormData).get("document") as File;
+  expect(upload.name).toBe("Доклад.pptx");
+  expect(new Uint8Array(await upload.arrayBuffer())).toEqual(bytes);
+  expect(mock.calls.some(call => call.url.endsWith("/sendMessage"))).toBe(false);
+  const openai = mock.calls.filter(call => call.url === "https://api.openai.com/v1/responses");
+  expect(JSON.stringify(openai)).not.toContain("github-secret");
+});
