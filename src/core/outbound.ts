@@ -1,11 +1,13 @@
 import { isOutboundChatAllowed } from "./allowlist.js";
 import { canonicalId } from "./config.js";
-import { replyTokenScopeOk, secretsEqual, verifyReplyToken } from "./crypto.js";
+import { fileLinkOk, replyTokenScopeOk, secretsEqual, verifyReplyToken } from "./crypto.js";
 import type { AppDeps } from "./deps.js";
-import { json, readLimitedBody } from "./http.js";
+import { json, readLimitedBody, readLimitedBytes } from "./http.js";
+import { isFileId } from "./files.js";
+import type { SendFileInput, SendMessageResult } from "./telegram.js";
 import { scopeKey, type SendRecord } from "./store.js";
 import { botTranscriptEntry, TRANSCRIPT_LIMIT } from "./transcript.js";
-import { splitTelegramText } from "./text.js";
+import { cleanText, splitTelegramText } from "./text.js";
 import { TELEGRAM_TEXT_LIMIT, type ReplyClaims } from "./types.js";
 
 const MAX_TEXT_CHARS = TELEGRAM_TEXT_LIMIT * 8;
@@ -50,6 +52,209 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
   const auth = await authorize(credential, deps, chatId, threadId, { allowClosed: true });
   if (!auth.ok) return auth.response;
 
+  const parts = splitTelegramText(text);
+  return executeSend(deps, {
+    auth,
+    chatId,
+    threadId,
+    final,
+    requestedWakeId,
+    idempotencyKey,
+    disableNotification: typeof body.disable_notification === "boolean" ? body.disable_notification : null,
+    items: parts.map((part, index) => ({
+      transcript: part,
+      send(silent) {
+        const input: {
+          chat_id: string;
+          text: string;
+          message_thread_id?: number;
+          reply_to_message_id?: number;
+          disable_notification?: boolean;
+        } = { chat_id: chatId, text: part, disable_notification: silent };
+        if (typeof threadId === "number") input.message_thread_id = threadId;
+        if (index === 0 && typeof replyTo === "number") input.reply_to_message_id = replyTo;
+        return deps.telegram.sendMessage(input);
+      },
+    })),
+  });
+}
+
+const MAX_CAPTION_CHARS = 1024;
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+const PHOTO_MIME = /^image\/(jpeg|png|webp)$/;
+const MIME = /^[A-Za-z0-9][\w.+-]{0,60}\/[A-Za-z0-9][\w.+-]{0,60}$/;
+// eslint-disable-next-line no-control-regex
+const FILENAME_UNSAFE = /[\u0000-\u001f\u007f\\/:*?"<>|]/g;
+
+/** A name Telegram and a download header can carry: no path, no control characters, at most 100 characters. */
+export function safeFilename(raw: string | null | undefined): string {
+  const cleaned = (raw ?? "").replace(FILENAME_UNSAFE, "_").replace(/^[.\s]+/, "").trim();
+  if (!cleaned) return "file";
+  if (cleaned.length <= 100) return cleaned;
+  const dot = cleaned.lastIndexOf(".");
+  const ext = dot > 0 && cleaned.length - dot <= 12 ? cleaned.slice(dot) : "";
+  return cleaned.slice(0, 100 - ext.length) + ext;
+}
+
+function queryFlag(value: string | null): boolean | null | "invalid" {
+  if (value === null || value === "") return null;
+  if (value === "true" || value === "1") return true;
+  if (value === "false" || value === "0") return false;
+  return "invalid";
+}
+
+/**
+ * Send one file. The body is the raw bytes, so a 20 MB file is not inflated by
+ * base64 or buffered as text. Everything else rides on the query string. The
+ * auth, one-final-per-wake rule, idempotency and typing handling are /send's.
+ */
+export async function handleSendFile(request: Request, deps: AppDeps): Promise<Response> {
+  const credential = await authenticate(request, deps);
+  if (!credential.ok) return credential.response;
+  const query = new URL(request.url).searchParams;
+  const chatId = normalizeId(query.get("chat_id"));
+  const threadId = normalizeOptionalInt(query.get("message_thread_id"));
+  const replyTo = normalizeOptionalInt(query.get("reply_to_message_id"));
+  const final = queryFlag(query.get("final")) === true;
+  const disable = queryFlag(query.get("disable_notification"));
+  const idempotencyKey = query.get("idempotency_key");
+  const requestedWakeIdRaw = query.get("wake_id");
+  const requestedWakeId = requestedWakeIdRaw && requestedWakeIdRaw.length <= 80 ? requestedWakeIdRaw : null;
+  const as = query.get("as") ?? "document";
+  const caption = query.get("caption") ?? "";
+  if (!chatId) return json(400, { ok: false, error: "bad_chat_id" });
+  if (threadId === "invalid" || replyTo === "invalid") return json(400, { ok: false, error: "bad_message_id" });
+  if (disable === "invalid" || queryFlag(query.get("final")) === "invalid") return json(400, { ok: false, error: "bad_flag" });
+  if (idempotencyKey !== null && !IDEMPOTENCY_KEY.test(idempotencyKey)) return json(400, { ok: false, error: "bad_idempotency_key" });
+  if (as !== "document" && as !== "photo") return json(400, { ok: false, error: "bad_as" });
+  if (caption.length > MAX_CAPTION_CHARS) return json(413, { ok: false, error: "caption_too_long", max_chars: MAX_CAPTION_CHARS });
+
+  // Scope and wake state are checked before the body is buffered.
+  const auth = await authorize(credential, deps, chatId, threadId, { allowClosed: true });
+  if (!auth.ok) return auth.response;
+
+  const body = await readLimitedBytes(request, deps.config.maxFileBytes);
+  if (!body.ok) return body.response;
+  const bytes = body.bytes;
+  if (bytes.byteLength === 0) return json(400, { ok: false, error: "empty_file" });
+  const declaredType = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const mime = MIME.test(declaredType) ? declaredType : "application/octet-stream";
+  if (as === "photo" && (!PHOTO_MIME.test(mime) || bytes.byteLength > MAX_PHOTO_BYTES)) {
+    return json(400, { ok: false, error: "photo_unsupported", hint: "Use as=document, or an image/jpeg, image/png or image/webp up to 10 MB." });
+  }
+  const filename = safeFilename(query.get("filename"));
+  const cleanCaption = cleanText(caption, MAX_CAPTION_CHARS);
+
+  return executeSend(deps, {
+    auth,
+    chatId,
+    threadId,
+    final,
+    requestedWakeId,
+    idempotencyKey,
+    disableNotification: typeof disable === "boolean" ? disable : null,
+    items: [{
+      transcript: cleanCaption ? `[file: ${filename}] ${cleanCaption}` : `[file: ${filename}]`,
+      send(silent) {
+        const input: SendFileInput = {
+          chat_id: chatId,
+          bytes,
+          filename,
+          mime_type: mime,
+          as,
+          disable_notification: silent,
+        };
+        if (cleanCaption) input.caption = cleanCaption;
+        if (typeof threadId === "number") input.message_thread_id = threadId;
+        if (typeof replyTo === "number") input.reply_to_message_id = replyTo;
+        return deps.telegram.sendFile(input);
+      },
+    }],
+  });
+}
+
+/**
+ * Stream one file the wake was shown. Needs the reply token and the signature
+ * on the link, which binds the file to this chat and wake. The bot token stays
+ * in the bridge; the caller never sees Telegram's file URL.
+ */
+export async function handleFileDownload(request: Request, deps: AppDeps): Promise<Response> {
+  const credential = await authenticate(request, deps);
+  if (!credential.ok) return credential.response;
+  if (credential.kind !== "token") return json(403, { ok: false, error: "token_required" });
+  const query = new URL(request.url).searchParams;
+  const fileId = query.get("id") ?? "";
+  const sig = query.get("sig") ?? "";
+  if (!isFileId(fileId) || !sig) return json(400, { ok: false, error: "bad_file_link" });
+  if (!await fileLinkOk(deps.config.replyTokenSecret, credential.claims, fileId, sig)) {
+    deps.log({ event: "file_denied", chat_id: credential.claims.chat_id, wake_id: credential.claims.wake_id });
+    return json(403, { ok: false, error: "scope" });
+  }
+  const max = deps.config.maxFileBytes;
+  const info = await deps.telegram.getFile(fileId);
+  if (!info.ok) {
+    deps.log({ event: "file_unavailable", chat_id: credential.claims.chat_id, status: info.status, stage: "getFile" });
+    // Telegram answers 400 for a file it no longer holds, or one over its 20 MB limit.
+    return json(info.status === 400 ? 404 : 502, { ok: false, error: info.status === 400 ? "file_unavailable" : "telegram_error" });
+  }
+  if (info.size !== null && info.size > max) return json(413, { ok: false, error: "file_too_large", max_bytes: max });
+  const download = await deps.telegram.downloadFile(info.filePath);
+  if (!download.ok) {
+    deps.log({ event: "file_unavailable", chat_id: credential.claims.chat_id, status: download.status, stage: "download" });
+    return json(502, { ok: false, error: "telegram_error" });
+  }
+  if (download.contentLength !== null && download.contentLength > max) {
+    await download.body.cancel().catch(() => undefined);
+    return json(413, { ok: false, error: "file_too_large", max_bytes: max });
+  }
+  const name = safeFilename(info.filePath.split("/").at(-1));
+  deps.log({ event: "file_download", chat_id: credential.claims.chat_id, wake_id: credential.claims.wake_id, bytes: download.contentLength });
+  // Counted while streaming, so a missing or wrong Content-Length cannot get past the cap.
+  let total = 0;
+  const capped = download.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      total += chunk.byteLength;
+      if (total > max) controller.error(new Error("file_too_large"));
+      else controller.enqueue(chunk);
+    },
+  }));
+  return new Response(capped, {
+    status: 200,
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-disposition": `attachment; filename="${name}"`,
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+      ...(download.contentLength !== null ? { "content-length": String(download.contentLength) } : {}),
+    },
+  });
+}
+
+interface SendItem {
+  /** What the shared transcript records for this message. */
+  transcript: string;
+  send(silent: boolean): Promise<SendMessageResult>;
+}
+
+interface SendPlan {
+  auth: { wakeId: string | null; expiresAtMs: number; closed: boolean };
+  chatId: string;
+  threadId: number | "invalid" | null;
+  final: boolean;
+  requestedWakeId: string | null;
+  idempotencyKey: string | null;
+  disableNotification: boolean | null;
+  items: SendItem[];
+}
+
+/**
+ * Claim, send in order, record, and finish the wake. One path for text and for
+ * files, so a file answer ends typing, closes the wake and dedupes the same way.
+ */
+async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
+  const { auth, chatId, threadId, final, requestedWakeId, idempotencyKey, items } = plan;
+  const transcriptLines = items.map((item) => item.transcript);
+
   // One final per wake, and at most one delivery per idempotency_key. Held for the token's life.
   const sendKey = auth.wakeId
     ? final ? `${auth.wakeId}:final` : idempotencyKey ? `${auth.wakeId}:key:${idempotencyKey}` : null
@@ -64,24 +269,13 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
 
   // A progress line inside a wake goes out silently; the final answer notifies.
   // Operator sends (OUTBOUND_API_KEY, no wake) notify unless told otherwise.
-  const silent = typeof body.disable_notification === "boolean"
-    ? body.disable_notification
+  const silent = plan.disableNotification !== null
+    ? plan.disableNotification
     : auth.wakeId !== null && !final;
   const scope = scopeKey(chatId, typeof threadId === "number" ? threadId : null);
-  const parts = splitTelegramText(text);
   const messageIds: number[] = [];
-  for (let index = 0; index < parts.length; index += 1) {
-    const part = parts[index] ?? "";
-    const input: {
-      chat_id: string;
-      text: string;
-      message_thread_id?: number;
-      reply_to_message_id?: number;
-      disable_notification?: boolean;
-    } = { chat_id: chatId, text: part, disable_notification: silent };
-    if (typeof threadId === "number") input.message_thread_id = threadId;
-    if (index === 0 && typeof replyTo === "number") input.reply_to_message_id = replyTo;
-    const sent = await deps.telegram.sendMessage(input);
+  for (const item of items) {
+    const sent = await item.send(silent);
     if (!sent.ok) {
       const ambiguous = sent.ambiguous === true;
       deps.log({
@@ -104,7 +298,7 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
       }
       // Typing stays on: the answer did not get through. Anything that did clear typing on the clients.
       if (messageIds.length > 0) {
-        await recordTranscript(deps, scope, chatId, threadId, parts, messageIds);
+        await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds);
         await afterMessage(deps, scope, auth.wakeId);
       }
       return json(502, {
@@ -152,8 +346,8 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
     await afterMessage(deps, scope, auth.wakeId);
   }
 
-  await recordTranscript(deps, scope, chatId, threadId, parts, messageIds);
-  deps.log({ event: "send", chat_id: chatId, parts: parts.length, final, silent, wake_id: auth.wakeId });
+  await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds);
+  deps.log({ event: "send", chat_id: chatId, parts: items.length, final, silent, wake_id: auth.wakeId });
   return json(200, { ok: true, message_ids: messageIds });
 }
 

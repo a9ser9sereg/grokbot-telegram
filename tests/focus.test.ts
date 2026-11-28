@@ -284,6 +284,85 @@ describe("owner focus", () => {
     expect(hows(bots.liana)).toEqual([]);
   });
 
+  describe("a reply to one bot's message", () => {
+    const toBot = (id: number, username: string | undefined, messageId = 90) => ({
+      message_id: messageId,
+      text: "готово, вот версия",
+      chat: { id: -500, type: "supergroup" },
+      from: { id, is_bot: true, first_name: "bot", ...(username ? { username } : {}) },
+    });
+
+    it("wakes only that bot, with no name in the text (Помощницы 18:36)", async () => {
+      const bots = cast(new MemoryTranscript());
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("Пришли последнюю версию", 1, T0, {
+        text: "Пришли последнюю версию",
+        replyTo: toBot(1001, "Embergrog_bot"),
+      }));
+      expect(hows(bots.ember)).toEqual(["reply"]);
+      expect(hows(bots.helen)).toEqual([]);
+      expect(hows(bots.liana)).toEqual([]);
+      expect(bots.liana.logs.some((log) => log.reason === "addressed_elsewhere")).toBe(true);
+    });
+
+    it("still silences the others when Liana was the current conversation", async () => {
+      const bots = cast(new MemoryTranscript());
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("Лиана", 1, T0));
+      await send(bots.liana.deps, wakes(bots.liana.calls).at(-1)?.reply.token ?? "", "слушаю");
+      await deliver(all, ownerUpdate("Пришли последнюю версию", 2, T0 + 20, {
+        text: "Пришли последнюю версию",
+        replyTo: toBot(1001, "Embergrog_bot"),
+      }));
+      expect(hows(bots.ember)).toEqual(["reply"]);
+      expect(hows(bots.liana)).toEqual(["name"]);
+      expect(hows(bots.helen)).toEqual([]);
+    });
+
+    it("recognises the target by id when the parent carries no username", async () => {
+      const bots = cast(new MemoryTranscript());
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("Пришли последнюю версию", 1, T0, {
+        text: "Пришли последнюю версию",
+        replyTo: toBot(1001, undefined),
+      }));
+      expect(hows(bots.ember)).toEqual(["reply"]);
+      expect(hows(bots.helen)).toEqual([]);
+      expect(hows(bots.liana)).toEqual([]);
+    });
+
+    it("works with the shared transcript off, and for a reply to a bot we do not list", async () => {
+      const bots = cast(null, false);
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("Пришли последнюю версию", 1, T0, {
+        text: "Пришли последнюю версию",
+        replyTo: toBot(1001, "Embergrog_bot"),
+      }));
+      expect(hows(bots.ember)).toEqual(["reply"]);
+      expect(hows(bots.helen)).toEqual([]);
+      expect(hows(bots.liana)).toEqual([]);
+      await deliver(all, ownerUpdate("и ещё", 2, T0 + 5, {
+        text: "и ещё",
+        replyTo: toBot(777, "someotherbot", 91),
+      }));
+      expect(hows(bots.helen)).toEqual([]);
+      expect(hows(bots.liana)).toEqual([]);
+      expect(hows(bots.ember)).toEqual(["reply"]);
+    });
+
+    it("lets a group wake word override the reply target", async () => {
+      const bots = cast(new MemoryTranscript());
+      const all = [bots.helen, bots.ember, bots.liana];
+      await deliver(all, ownerUpdate("девочки, пришлите версию", 1, T0, {
+        text: "девочки, пришлите версию",
+        replyTo: toBot(1001, "Embergrog_bot"),
+      }));
+      expect(hows(bots.helen)).toEqual(["name"]);
+      expect(hows(bots.ember)).toEqual(["reply"]);
+      expect(hows(bots.liana)).toEqual(["name"]);
+    });
+  });
+
   it("wakes everyone on a group wake word and clears focus", async () => {
     const bots = cast(new MemoryTranscript());
     const all = [bots.helen, bots.ember, bots.liana];

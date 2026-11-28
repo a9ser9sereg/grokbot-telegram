@@ -2,7 +2,7 @@ import { configStatus } from "./config.js";
 import type { AppDeps } from "./deps.js";
 import { json, routePath } from "./http.js";
 import { handleWebhook } from "./inbound.js";
-import { handleSend, handleTypingHeartbeat, handleTypingStop } from "./outbound.js";
+import { handleFileDownload, handleSend, handleSendFile, handleTypingHeartbeat, handleTypingStop } from "./outbound.js";
 
 export async function handleHealth(deps: AppDeps): Promise<Response> {
   const configured = configStatus(deps.config);
@@ -39,12 +39,14 @@ async function route(request: Request, deps: AppDeps): Promise<Response> {
   }
   if (request.method === "POST" && path === "/webhook") return handleWebhook(request, deps);
   if (request.method === "POST" && path === "/send") return handleSend(request, deps);
+  if (request.method === "POST" && path === "/send/file") return handleSendFile(request, deps);
+  if (request.method === "GET" && path === "/file") return handleFileDownload(request, deps);
   if (request.method === "POST" && path === "/typing/stop") return handleTypingStop(request, deps);
   if (request.method === "POST" && path === "/typing/heartbeat") return handleTypingHeartbeat(request, deps);
-  if (["/healthz", "/webhook", "/send", "/typing/stop", "/typing/heartbeat"].includes(path)) {
+  if (["/healthz", "/webhook", "/send", "/send/file", "/file", "/typing/stop", "/typing/heartbeat"].includes(path)) {
     return json(405, { ok: false, error: "method_not_allowed" });
   }
   return json(404, { ok: false, error: "not_found" });
 }
 
-export { handleSend, handleTypingHeartbeat, handleTypingStop, handleWebhook };
+export { handleFileDownload, handleSend, handleSendFile, handleTypingHeartbeat, handleTypingStop, handleWebhook };
