@@ -45,6 +45,7 @@ export function buildDeps(options: BuildDepsOptions): AppDeps {
     config.telegramWebhookSecret,
     config.grokWebhookSenderKey,
     config.openaiApiKey,
+    config.githubDocumentToken,
     config.replyTokenSecret,
     config.outboundApiKey ?? "",
   ]));
