@@ -1,0 +1,46 @@
+name = "tg-bridge-naomi"
+main = "src/adapters/cloudflare/worker.ts"
+compatibility_date = "2026-01-15"
+
+[[durable_objects.bindings]]
+name = "CHAT_SESSION"
+class_name = "ChatSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatSession"]
+
+[[durable_objects.bindings]]
+name = "TRANSCRIPT"
+class_name = "SharedTranscript"
+script_name = "tg-bridge-helen"
+
+[[queues.producers]]
+binding = "OPENAI_QUEUE"
+queue = "tg-bridge-naomi"
+
+[[queues.consumers]]
+queue = "tg-bridge-naomi"
+max_batch_size = 1
+max_retries = 0
+
+[vars]
+WAKE_ALL_NAMES = "вы=,вас=,вам=,вами=,ваш*,все=,всех=,всем=,всеми=,девочки,девочк*,команда,вашего=,вашему=,ваших=,вашим=,вашими=,вашей=,вашем=,вашу=,ваша=,ваше=,ваши="
+SHARED_TRANSCRIPT = "true"
+CONTEXT_LIMIT = "20"
+FOCUS_WINDOW_SECONDS = "600"
+WAKE_NAMES = "Наоми,Naomi"
+PEER_WAKE_NAMES = "Хелен,Эмбер,Лиана"
+PEER_BOT_USERNAMES = "helengrog_bot,embergrog_bot,lianagrog_bot"
+BOT_DISPLAY_NAME = "Наоми"
+TELEGRAM_BOT_USERNAME = "naomichatgpt_bot"
+OPENAI_MODEL = "gpt-4.1-mini"
+FORWARD_FAILURE_TEXT = "Наоми не смогла ответить. Попробуй ещё раз."
+PEER_BOT_IDS = "9262578043,9025509104,9262945812"
+BATCH_WINDOW_SECONDS = "4"
+BATCH_MAX_SECONDS = "20"
+BATCH_MAX_MESSAGES = "25"
+
+[observability]
+enabled = true
+redact_query_string = true

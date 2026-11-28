@@ -1,5 +1,8 @@
 import { buildDeps, type AppDeps } from "../../core/deps.js";
 import { handleHealth, handleRequest } from "../../core/handler.js";
+import { finishForward } from "../../core/inbound.js";
+import { answerWithOpenAI } from "../../core/openai.js";
+import type { WakeEvent } from "../../core/types.js";
 import { json } from "../../core/http.js";
 import { createDurableBackend, type DoNamespace } from "./backend.js";
 import { ChatSession } from "./session.js";
@@ -11,6 +14,7 @@ export interface CfEnv extends Record<string, unknown> {
   CHAT_SESSION?: DoNamespace;
   /** Shared transcript. Not the SHARED_TRANSCRIPT env flag. See wrangler.toml. */
   TRANSCRIPT?: DoNamespace;
+  OPENAI_QUEUE?: { send(wake: WakeEvent): Promise<void> };
 }
 
 export interface CfContext {
@@ -37,16 +41,23 @@ export async function handleCloudflare(request: Request, env: CfEnv, ctx: CfCont
     }
     return json(503, { ok: false, error: "durable_object_not_configured" });
   }
-  const backend = createDurableBackend(env.CHAT_SESSION);
+  return handleRequest(request, cloudflareDeps(env, waitUntil, env.CHAT_SESSION));
+}
+
+function cloudflareDeps(env: CfEnv, waitUntil: CfContext["waitUntil"], session: DoNamespace): AppDeps {
+  const backend = createDurableBackend(session);
+  const queue = env.OPENAI_QUEUE;
   const deps = buildDeps({
-    env: record,
+    env: stringEnv(env),
     store: backend.store,
     typing: backend.typing,
     transcript: env.TRANSCRIPT ? createDurableTranscript(env.TRANSCRIPT) : null,
     waitUntil,
+    enqueueOpenAI: queue ? wake => queue.send(wake) : undefined,
   });
   noteMissingTranscript(deps, env);
-  return handleRequest(request, deps);
+  if (deps.config.openaiModel && !queue) deps.config.problems.push("OPENAI_QUEUE");
+  return deps;
 }
 
 /** The flag is on, but this Worker has no TRANSCRIPT binding to share. */
@@ -55,6 +66,19 @@ function noteMissingTranscript(deps: AppDeps, env: CfEnv): void {
 }
 
 const worker = {
+  async queue(batch: { messages: readonly { body: WakeEvent }[] }, env: CfEnv, ctx: CfContext): Promise<void> {
+    if (!env.CHAT_SESSION) throw new Error("durable_object_not_configured");
+    const deps = cloudflareDeps(env, promise => ctx.waitUntil(promise), env.CHAT_SESSION);
+    for (const { body: wake } of batch.messages) {
+      const now = deps.now();
+      const ttl = Date.parse(wake.reply.expires_at) - now;
+      if (ttl <= 0 || await deps.store.isWakeClosed(wake.reply.wake_id, now)) continue;
+      // Queues deliver at least once. Claim this wake before calling OpenAI.
+      const previous = await deps.store.claimSend(`openai:${wake.reply.wake_id}`, now, ttl);
+      if (previous) continue;
+      await finishForward(deps, wake, await answerWithOpenAI(deps, wake));
+    }
+  },
   fetch(request: Request, env: CfEnv, ctx: CfContext): Promise<Response> {
     return handleCloudflare(request, env, ctx);
   },

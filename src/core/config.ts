@@ -10,6 +10,8 @@ export interface Config {
   telegramWebhookSecret: string;
   telegramBotUsername: string;
   telegramBotId: string | null;
+  openaiModel: string;
+  openaiApiKey: string;
   grokWebhookUrl: string;
   grokWebhookSenderKey: string;
   replyTokenSecret: string;
@@ -219,7 +221,10 @@ export function normalizeUsername(raw: string): string {
 
 export function loadConfig(env: EnvSource): Config {
   const username = normalizeUsername(readString(env, "TELEGRAM_BOT_USERNAME"));
-  const botId = readString(env, "TELEGRAM_BOT_ID");
+  const token = readString(env, "TELEGRAM_BOT_TOKEN");
+  const openaiModel = readString(env, "OPENAI_MODEL");
+  const inferredBotId = openaiModel && isPlausibleBotToken(token) ? token.split(":", 1)[0] : "";
+  const botId = readString(env, "TELEGRAM_BOT_ID") || inferredBotId;
   const outbound = readString(env, "OUTBOUND_API_KEY");
   const prefixRaw = readString(env, "PATH_PREFIX");
   let pathPrefix = "";
@@ -263,10 +268,12 @@ export function loadConfig(env: EnvSource): Config {
   const wakeOnAnyFrom = new Set(parseIdList(readString(env, "WAKE_ON_ANY_FROM"), rejectedAmbient));
   if (rejectedAmbient.length > 0) problems.push("WAKE_ON_ANY_FROM");
   return {
-    telegramBotToken: readString(env, "TELEGRAM_BOT_TOKEN"),
+    telegramBotToken: token,
     telegramWebhookSecret: isValidWebhookSecret(webhookSecret) ? webhookSecret : "",
     telegramBotUsername: /^[A-Za-z0-9_]{1,32}$/.test(username) ? username : "",
     telegramBotId: /^\d+$/.test(botId) ? botId : null,
+    openaiModel,
+    openaiApiKey: readString(env, "OPENAI_API_KEY"),
     grokWebhookUrl,
     grokWebhookSenderKey: readString(env, "GROK_WEBHOOK_SENDER_KEY"),
     replyTokenSecret: replySecret.length >= MIN_REPLY_SECRET_LENGTH ? replySecret : "",
@@ -336,8 +343,9 @@ export interface ConfigStatus {
   telegram_bot_token: boolean;
   telegram_webhook_secret: boolean;
   bot_username: boolean;
-  grok_webhook_url: boolean;
-  grok_webhook_sender_key: boolean;
+  openai_api_key?: boolean;
+  grok_webhook_url?: boolean;
+  grok_webhook_sender_key?: boolean;
   reply_token_secret: boolean;
   public_base_url: boolean;
   allowlist: boolean;
@@ -348,8 +356,12 @@ export function configStatus(config: Config): ConfigStatus {
     telegram_bot_token: isPlausibleBotToken(config.telegramBotToken),
     telegram_webhook_secret: config.telegramWebhookSecret.length > 0,
     bot_username: config.telegramBotUsername.length > 0,
-    grok_webhook_url: isUsableGrokUrl(config.grokWebhookUrl, config.allowInsecureWebhook),
-    grok_webhook_sender_key: config.grokWebhookSenderKey.length > 0,
+    ...(config.openaiModel
+      ? { openai_api_key: config.openaiApiKey.length > 0 }
+      : {
+          grok_webhook_url: isUsableGrokUrl(config.grokWebhookUrl, config.allowInsecureWebhook),
+          grok_webhook_sender_key: config.grokWebhookSenderKey.length > 0,
+        }),
     reply_token_secret: config.replyTokenSecret.length > 0,
     public_base_url: config.publicBaseUrl.length > 0,
     allowlist: config.allowlistUserIds.size > 0 || config.allowlistChatIds.size > 0,
