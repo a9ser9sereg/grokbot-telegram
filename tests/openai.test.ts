@@ -46,15 +46,15 @@ it("answers one Telegram wake using the shared conversation and records Naomi's 
 });
 
 it.each([
-  ["credit_balance_exhausted", "У Наоми закончились кредиты OpenAI. Ответы возобновятся после начисления кредитов."],
-  ["insufficient_quota", "У ключа Наоми нет доступной квоты OpenAI. Проверь баланс в API-организации, к которой привязан ключ."],
+  ["credit_balance_exhausted", "Наоми: закончились кредиты OpenAI. Ответы возобновятся после начисления кредитов."],
+  ["insufficient_quota", "Наоми: у ключа нет доступной квоты OpenAI. Проверь баланс в API-организации, к которой привязан ключ."],
 ])("reports %s without retrying OpenAI", async (code, text) => {
   const mock = createFetchMock(call => call.url === "https://api.openai.com/v1/responses"
     ? Response.json({ error: { code } }, { status: 429 })
     : defaultResponse(call, 1));
   const app = createTestApp({
     fetchImpl: mock.fetchImpl,
-    env: testEnv({ OPENAI_MODEL: "test-model", OPENAI_API_KEY: "test-key", WAKE_NAMES: "Наоми" }),
+    env: testEnv({ OPENAI_MODEL: "test-model", OPENAI_API_KEY: "test-key", WAKE_NAMES: "Наоми", BOT_DISPLAY_NAME: "Наоми" }),
   });
   await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, привет." }));
   expect(mock.calls.filter(call => call.url === "https://api.openai.com/v1/responses")).toHaveLength(1);
@@ -64,4 +64,25 @@ it.each([
     text,
     disable_notification: true,
   });
+});
+
+it("uses the configured assistant name and instructions for OpenAI", async () => {
+  const mock = createFetchMock(call => call.url === "https://api.openai.com/v1/responses"
+    ? Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Привет." }] }] })
+    : defaultResponse(call, 1));
+  const app = createTestApp({
+    fetchImpl: mock.fetchImpl,
+    env: testEnv({
+      OPENAI_MODEL: "test-model",
+      OPENAI_API_KEY: "test-key",
+      BOT_DISPLAY_NAME: "Лиана",
+      WAKE_NAMES: "Лиана",
+      OPENAI_INSTRUCTIONS: "Начинай рабочие ответы с результата.",
+    }),
+  });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Лиана, привет." }));
+  const body = mock.calls.find(call => call.url === "https://api.openai.com/v1/responses")?.body as { instructions: string };
+  expect(body.instructions).toContain("Ты Лиана");
+  expect(body.instructions).toContain("Начинай рабочие ответы с результата.");
+  expect(body.instructions).not.toContain("Наоми");
 });

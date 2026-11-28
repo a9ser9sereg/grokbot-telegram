@@ -11,6 +11,7 @@ export interface Config {
   telegramBotUsername: string;
   telegramBotId: string | null;
   openaiModel: string;
+  openaiInstructions: string;
   openaiApiKey: string;
   grokWebhookUrl: string;
   grokWebhookSenderKey: string;
@@ -273,6 +274,7 @@ export function loadConfig(env: EnvSource): Config {
     telegramBotUsername: /^[A-Za-z0-9_]{1,32}$/.test(username) ? username : "",
     telegramBotId: /^\d+$/.test(botId) ? botId : null,
     openaiModel,
+    openaiInstructions: readString(env, "OPENAI_INSTRUCTIONS"),
     openaiApiKey: readString(env, "OPENAI_API_KEY"),
     grokWebhookUrl,
     grokWebhookSenderKey: readString(env, "GROK_WEBHOOK_SENDER_KEY"),
