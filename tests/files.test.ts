@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { handleRequest } from "../src/core/handler.js";
+import { encodeWakeBody } from "../src/core/grok.js";
 import { MemoryTranscript } from "../src/core/transcript.js";
 import type { TelegramUpdate, WakeEvent } from "../src/core/types.js";
 import {
@@ -13,7 +14,7 @@ import {
 } from "./helpers.js";
 
 const BOT_TOKEN = "123456:ABCDEFghij";
-const BYTES = new Uint8Array([80, 75, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8]);
+const BYTES = Uint8Array.from({ length: 64 }, (_, i) => (i < 4 ? [80, 75, 3, 4][i]! : i));
 
 interface FileHost {
   getFile?: (fileId: string) => Response;
@@ -280,6 +281,7 @@ describe("GET /file", () => {
     const response = await handleRequest(new Request("https://bridge.example/file", { method: "POST" }), app.deps);
     expect(response.status).toBe(405);
   });
+
 });
 
 describe("POST /send/file", () => {
@@ -364,9 +366,9 @@ describe("POST /send/file", () => {
 
   it("accepts the operator key only for an allowlisted chat", async () => {
     const app = setup({ env: { OUTBOUND_API_KEY: "k".repeat(40) } });
-    const ok = await upload(app, "k".repeat(40), { chat_id: "-500", filename: "ops.txt", idempotency_key: "op-1" }, "x", "text/plain");
+    const ok = await upload(app, "k".repeat(40), { chat_id: "-500", filename: "ops.txt", idempotency_key: "op-1" }, BYTES, "text/plain");
     expect(ok.status).toBe(200);
-    const denied = await upload(app, "k".repeat(40), { chat_id: "-777", filename: "ops.txt", idempotency_key: "op-2" }, "x", "text/plain");
+    const denied = await upload(app, "k".repeat(40), { chat_id: "-777", filename: "ops.txt", idempotency_key: "op-2" }, BYTES, "text/plain");
     expect(denied.status).toBe(403);
   });
 
@@ -390,6 +392,12 @@ describe("POST /send/file", () => {
     expect(chunked.status).toBe(413);
     const empty = await upload(app, wake.reply.token, { chat_id: wake.reply.chat_id, filename: "e.bin", idempotency_key: "b3" }, new Uint8Array(0));
     expect(empty.status).toBe(400);
+    expect(await empty.json()).toMatchObject({ error: "empty_file" });
+    const tiny = await upload(app, wake.reply.token, { chat_id: wake.reply.chat_id, filename: "t.bin", idempotency_key: "b3b" }, new Uint8Array(2));
+    expect(tiny.status).toBe(400);
+    const tinyBody = await tiny.json() as { error: string; min_bytes: number };
+    expect(tinyBody.error).toBe("tiny_file");
+    expect(tinyBody.min_bytes).toBeGreaterThan(2);
     const caption = await upload(app, wake.reply.token, { chat_id: wake.reply.chat_id, filename: "e.bin", caption: "я".repeat(1025), idempotency_key: "b4" });
     expect(caption.status).toBe(413);
     expect(app.calls.some((call) => call.url.endsWith("/sendDocument"))).toBe(false);
@@ -443,5 +451,54 @@ describe("POST /send/file", () => {
     expect(next?.short_term.some((line) => line.from?.is_bot && line.text === "[file: plan.pptx] держи")).toBe(true);
     const response = await handleRequest(new Request("https://bridge.example/send/file", { method: "GET" }), app.deps);
     expect(response.status).toBe(405);
+  });
+
+  it("derives a filename and extension from Content-Type when they are missing", async () => {
+    const app = setup();
+    const wake = await wakeWithDoc(app);
+    const unnamed = await upload(app, wake.reply.token, { chat_id: wake.reply.chat_id, idempotency_key: "fn1" }, BYTES, "application/pdf");
+    expect(unnamed.status).toBe(200);
+    const noExt = await upload(app, wake.reply.token, { chat_id: wake.reply.chat_id, filename: "отчёт", idempotency_key: "fn2" }, BYTES, "image/jpeg");
+    expect(noExt.status).toBe(200);
+    const docs = app.calls.filter((call) => call.url.endsWith("/sendDocument"));
+    const names = docs.map((call) => (form(call).get("document") as File).name);
+    expect(names).toContain("file.pdf");
+    expect(names).toContain("отчёт.jpg");
+  });
+});
+
+describe("recent media from an earlier message by the same sender", () => {
+  it("signs earlier photos into recent_media on a later text wake, and keeps them off short_term", async () => {
+    const app = setup();
+    const photos = Array.from({ length: 4 }, (_, i) => fileUpdate({
+      photo: [{ file_id: `photo_early_${i}`, file_unique_id: `u${i}`, width: 800, height: 600, file_size: 20_000 }],
+      media_group_id: "album-4",
+    }, { updateId: 10 + i }));
+    for (const update of photos) {
+      const message = update.message!;
+      delete message.caption;
+      delete message.caption_entities;
+      const response = await postUpdate(app.deps, app.tasks, update);
+      expect(response.status).toBe(200);
+    }
+    await postUpdate(app.deps, app.tasks, groupUpdate({
+      text: "@testbot переделай ту фото где трое",
+      updateId: 20,
+      entities: [{ type: "mention", offset: 0, length: 8 }],
+    }));
+    const wakes = wakesOf(app.calls);
+    const last = wakes.at(-1);
+    expect(last).toBeDefined();
+    const keys = Object.keys(last!);
+    expect(keys.indexOf("message")).toBeLessThan(keys.indexOf("recent_media")!);
+    expect(keys.indexOf("recent_media")).toBeLessThan(keys.indexOf("short_term"));
+    expect(last!.recent_media?.omitted).toBe(0);
+    expect(last!.recent_media?.messages.map((item) => item.message_id)).toEqual(photos.map((item) => item.message!.message_id));
+    expect(last!.recent_media?.messages.every((item) => item.media_group_id === "album-4")).toBe(true);
+    expect(last!.recent_media?.messages.every((item) => item.files.some((file) => file.kind === "photo" && file.download_url?.includes("/file?id=")))).toBe(true);
+    expect(last!.short_term.some((item) => "files" in item && item.files)).toBe(false);
+    expect(JSON.stringify(last!.short_term)).not.toContain("photo_early_");
+    expect(JSON.stringify(last!.short_term)).not.toContain("file_id");
+    expect(new TextEncoder().encode(encodeWakeBody(last!)).length).toBeLessThanOrEqual(16 * 1024);
   });
 });

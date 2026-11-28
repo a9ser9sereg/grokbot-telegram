@@ -87,6 +87,35 @@ const MIME = /^[A-Za-z0-9][\w.+-]{0,60}\/[A-Za-z0-9][\w.+-]{0,60}$/;
 const FILENAME_UNSAFE = /[\u0000-\u001f\u007f\\/:*?"<>|]/g;
 
 /** A name Telegram and a download header can carry: no path, no control characters, at most 100 characters. */
+/** Bodies smaller than this are almost always a failed upload, not a real file. */
+export const MIN_SEND_FILE_BYTES = 16;
+
+const EXT_BY_MIME: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+  "application/pdf": ".pdf",
+  "application/zip": ".zip",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+  "application/vnd.ms-powerpoint": ".ppt",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+  "application/msword": ".doc",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+  "application/vnd.ms-excel": ".xls",
+  "text/plain": ".txt",
+  "text/csv": ".csv",
+  "audio/mpeg": ".mp3",
+  "audio/ogg": ".ogg",
+  "video/mp4": ".mp4",
+  "application/octet-stream": ".bin",
+};
+
+export function extensionForMime(mime: string): string {
+  return EXT_BY_MIME[mime.toLowerCase()] ?? ".bin";
+}
+
 export function safeFilename(raw: string | null | undefined): string {
   const cleaned = (raw ?? "").replace(FILENAME_UNSAFE, "_").replace(/^[.\s]+/, "").trim();
   if (!cleaned) return "file";
@@ -95,6 +124,17 @@ export function safeFilename(raw: string | null | undefined): string {
   const ext = dot > 0 && cleaned.length - dot <= 12 ? cleaned.slice(dot) : "";
   return cleaned.slice(0, 100 - ext.length) + ext;
 }
+
+/** If the client omitted a name or extension, derive one from Content-Type. */
+export function filenameForSend(raw: string | null | undefined, mime: string): string {
+  const name = safeFilename(raw);
+  if (name.includes(".")) return name;
+  const ext = extensionForMime(mime);
+  const base = name || "file";
+  const combined = base + ext;
+  return combined.length <= 100 ? combined : safeFilename(combined);
+}
+
 
 function queryFlag(value: string | null): boolean | null | "invalid" {
   if (value === null || value === "") return null;
@@ -137,12 +177,13 @@ export async function handleSendFile(request: Request, deps: AppDeps): Promise<R
   if (!body.ok) return body.response;
   const bytes = body.bytes;
   if (bytes.byteLength === 0) return json(400, { ok: false, error: "empty_file" });
+  if (bytes.byteLength < MIN_SEND_FILE_BYTES) return json(400, { ok: false, error: "tiny_file", min_bytes: MIN_SEND_FILE_BYTES });
   const declaredType = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   const mime = MIME.test(declaredType) ? declaredType : "application/octet-stream";
   if (as === "photo" && (!PHOTO_MIME.test(mime) || bytes.byteLength > MAX_PHOTO_BYTES)) {
     return json(400, { ok: false, error: "photo_unsupported", hint: "Use as=document, or an image/jpeg, image/png or image/webp up to 10 MB." });
   }
-  const filename = safeFilename(query.get("filename"));
+  const filename = filenameForSend(query.get("filename"), mime);
   const cleanCaption = cleanText(caption, MAX_CAPTION_CHARS);
 
   return executeSend(deps, {
