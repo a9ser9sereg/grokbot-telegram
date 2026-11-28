@@ -6,7 +6,9 @@ import { isAllowlisted } from "./allowlist.js";
 import { secretsEqual } from "./crypto.js";
 import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
-import { forwardToGrok } from "./grok.js";
+import { forwardToGrok, type ForwardResult } from "./grok.js";
+import { answerWithOpenAI } from "./openai.js";
+import type { WakeEvent } from "./types.js";
 import { json, readLimitedBody } from "./http.js";
 import { forwardFocus, resolveWake } from "./focus.js";
 import { buildWakeEvent, CONTEXT_TEXT_LIMIT, toContextMessage } from "./payload.js";
@@ -338,7 +340,23 @@ async function deliverWake(
     // Telegram clears typing when the bot posts.
     await deps.typing.touch(session.scopeKey, null).catch(() => undefined);
   }
-  const forwarded = await forwardToGrok(deps.config, wake, deps.fetchImpl);
+  if (deps.config.openaiModel && deps.enqueueOpenAI) {
+    try {
+      await deps.enqueueOpenAI(wake);
+    } catch {
+      // Delivery to the queue may already have succeeded. Keep the wake open.
+      deps.log({ event: "openai_queue_uncertain", update_id: wake.update_id });
+    }
+    return;
+  }
+  const forwarded = deps.config.openaiModel
+    ? await answerWithOpenAI(deps, wake)
+    : await forwardToGrok(deps.config, wake, deps.fetchImpl);
+  await finishForward(deps, wake, forwarded);
+}
+
+export async function finishForward(deps: AppDeps, wake: WakeEvent, forwarded: ForwardResult): Promise<void> {
+  const { chat_id: chatId, message_thread_id: threadId, wake_id: wakeId } = wake.reply;
   deps.log({
     event: "forward",
     update_id: wake.update_id,
@@ -361,20 +379,27 @@ async function deliverWake(
     return;
   }
   // Definitely not accepted, so nobody is going to reply. Do not leave typing or the reaction up.
-  await deps.typing.stop(session.scopeKey, session.wakeId).catch(() => undefined);
+  if (await deps.store.isWakeClosed(wakeId, deps.now())) return;
+  const scope = scopeKey(chatId, threadId);
+  await deps.typing.stop(scope, wakeId).catch(() => undefined);
   // deliverWake runs once per wake (update_id is deduped first), so this line is sent at most once.
-  const text = deps.config.forwardFailureText;
-  if (!text) return;
+  if (!deps.config.forwardFailureText) return;
+  let text = deps.config.forwardFailureText;
+  if (forwarded.reason === "openai_credit_balance_exhausted") {
+    text = "У Наоми закончились кредиты OpenAI. Ответы возобновятся после начисления кредитов.";
+  } else if (forwarded.reason === "openai_insufficient_quota") {
+    text = "У ключа Наоми нет доступной квоты OpenAI. Проверь баланс в API-организации, к которой привязан ключ.";
+  }
   const sent = await deps.telegram.sendMessage({
     chat_id: chatId,
     text,
-    reply_to_message_id: message.message_id,
+    reply_to_message_id: wake.message.message_id,
     disable_notification: true,
     ...(threadId !== null ? { message_thread_id: threadId } : {}),
   });
   deps.log({ event: "forward_failure_notice", chat_id: chatId, update_id: wake.update_id, ok: sent.ok });
   // Another wake in this chat may still be working; the notice just cleared its typing.
-  if (sent.ok) await deps.typing.touch(session.scopeKey, null).catch(() => undefined);
+  if (sent.ok) await deps.typing.touch(scope, null).catch(() => undefined);
 }
 
 function isGroupChat(message: TelegramMessage): boolean {
