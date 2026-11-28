@@ -229,7 +229,7 @@ In a private chat, every message from an allowlisted sender or chat wakes the bo
 
 A spoken name sets `addressed_how` to `name`. A mention, command, or reply still reports `mention`, `command`, or `reply` when that is what matched. `WAKE_NAMES` and `WAKE_ALL_NAMES` are case-insensitive. The match is a Unicode word, so `Эмбер,` matches and `Эмбертон` does not. A Cyrillic nominative also matches common case endings: `Хелен` matches `Хелена`, `Эмбер` matches `Эмбера` and `Эмберу`, `Лиана` matches `Лиане`, `Лиану`, and `Лианой`. A trailing `*` on an entry is a stem (`Лиан*`, `девочк*`). A trailing `=` is that word only (`все=`). Words that are not nominative nouns, such as `все` and `девочки`, stay exact. List extra forms when you need them.
 
-`WAKE_ALL_NAMES` is how one word wakes every bridge that lists it (`все`, `девочки`, `команда`). Put the same list on each bot. Put only that bot's own names in `WAKE_NAMES`.
+`WAKE_ALL_NAMES` is how one word wakes every bridge that lists it (`все`, `девочки`, `команда`). Put the same list on each bot. Put only that bot's own names in `WAKE_NAMES`. A wake-all word also clears conversation focus, described below.
 
 The bridge keeps other group messages in a per-topic buffer (`CONTEXT_LIMIT`, 10 by default) and attaches them to the next wake as context. It ignores messages from other bots, including lines that contain a wake name: a bot never wakes a bot. In Telegram's default privacy mode the bot receives `/ask@YourBot`, replies to its own messages, and service messages. A name in ordinary text arrives only when privacy is off. Turn privacy off with BotFather `/setprivacy`, or make the bot an admin, then remove the bot from the group and add it again.
 
@@ -245,11 +245,25 @@ One Telegram group can hold several of these bridges, each with its own bot and 
 
 `WAKE_NAMES` wakes a bot when the text says its name. `WAKE_ALL_NAMES` wakes every bot that lists the word. `SHARED_TRANSCRIPT=true` plus a shared `TRANSCRIPT` Durable Object makes `short_term` the same conversation for all of them: human lines, and each bot's own `/send` replies labelled with `BOT_DISPLAY_NAME` (`from.is_bot` is true, `from.first_name` is that name). Recording a reply does not wake anyone. The buffer is the last 20 messages, each capped at 1000 characters. A wake attaches `min(CONTEXT_LIMIT, 20)` of those lines, not counting the current message, so set `CONTEXT_LIMIT=20` when you want the full window. The same Telegram `message_id` is stored once, so three bridges seeing one human message do not triplicate it.
 
-Leave `SHARED_TRANSCRIPT` false and the binding commented out for a single bot. Node and Vercel have no shared binding; the flag does nothing there, and a Node process logs `shared_transcript_ignored`. On Workers, the flag without a `TRANSCRIPT` binding leaves `/healthz` with `ready: false` and `problems` containing `SHARED_TRANSCRIPT`. The bridge still answers from its own context.
+`WAKE_ON_ANY_FROM` is a comma-separated list of Telegram user ids. In an allowlisted group, a message from one of those people is a wake even when it does not mention a bot, say a name, or reply (`addressed_how` is `ambient`). Everyone else still needs a mention, a command, a reply, or a name.
+
+With the shared transcript, the bridges also keep a conversation focus. Each one reads the history from before the new message and decides on its own, so they agree. Focus is this bot when the owner's previous line named it, mentioned it, or replied to it, or when that line was ambient and only this bot answered, and that was within `FOCUS_WINDOW_SECONDS` (600 by default). An ambient line then wakes only the focus bot. The other two stay silent: no wake, no 👀, no typing. No focus means every bridge wakes. Naming or mentioning another bot, or replying to that bot, wakes that bot and the others stay silent. `PEER_WAKE_NAMES` is how a bridge recognizes the other bots' names. A `WAKE_ALL_NAMES` word wakes every bridge and clears focus. After `FOCUS_WINDOW_SECONDS` the next ambient line wakes everyone again.
+
+Without the shared transcript, `WAKE_ON_ANY_FROM` wakes this bridge on every one of those messages. Focus is not applied, because there is no shared history to agree on.
+
+Leave `SHARED_TRANSCRIPT` false and the binding commented out for a single bot. Node and Vercel have no shared binding; the flag does nothing there, and a Node process logs `shared_transcript_ignored`. On Workers, the flag without a `TRANSCRIPT` binding leaves `/healthz` with `ready: false` and `problems` containing `SHARED_TRANSCRIPT`. The bridge still answers from its own context. `WAKE_ON_ANY_FROM` still wakes that bridge on each of those messages.
 
 The transcript object is not a new outbound host. Telegram calls stay on `api.telegram.org`. The Grok webhook stays on `GROK_WEBHOOK_URL`. The object is a binding inside the same Cloudflare account.
 
-Deploy three Workers from this repo, for example `tg-bridge-helen`, `tg-bridge-ember`, and `tg-bridge-liana`. Change `name` in each copy of `wrangler.toml`. Give each its own bot token, webhook secret, reply secret, sender key, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_BOT_ID`, and `BOT_DISPLAY_NAME` (`Хелен`, `Эмбер`, `Лиана`). Give each `WAKE_NAMES` set to its nominative name, the same `WAKE_ALL_NAMES`, `SHARED_TRANSCRIPT=true`, and `CONTEXT_LIMIT=20`. Allowlist the group on all three. Register each webhook with `npm run set-webhook`.
+Deploy three Workers from this repo, for example `tg-bridge-helen`, `tg-bridge-ember`, and `tg-bridge-liana`. Change `name` in each copy of `wrangler.toml`. Give each its own bot token, webhook secret, reply secret, sender key, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_BOT_ID`, and `BOT_DISPLAY_NAME` (`Хелен`, `Эмбер`, `Лиана`). Give each `WAKE_NAMES` set to its nominative name, `PEER_WAKE_NAMES` set to the other two, the same `WAKE_ALL_NAMES`, `SHARED_TRANSCRIPT=true`, `WAKE_ON_ANY_FROM` set to the owner's user id, and `CONTEXT_LIMIT=20`. For Хелен, Эмбер, and Лиана with owner `452272222` that is:
+
+| Bot | `WAKE_NAMES` | `PEER_WAKE_NAMES` | `BOT_DISPLAY_NAME` | `TELEGRAM_BOT_USERNAME` |
+| --- | --- | --- | --- | --- |
+| Helen | `Хелен` | `Эмбер,Лиана` | `Хелен` | `helengrog_bot` |
+| Ember | `Эмбер` | `Хелен,Лиана` | `Эмбер` | `Embergrog_bot` |
+| Liana | `Лиана` | `Хелен,Эмбер` | `Лиана` | `Lianagrog_bot` |
+
+On all three: `WAKE_ON_ANY_FROM=452272222`, `WAKE_ALL_NAMES=все,девочки,команда`, `FOCUS_WINDOW_SECONDS=600`, `SHARED_TRANSCRIPT=true`, `CONTEXT_LIMIT=20`. Set each `TELEGRAM_BOT_ID` from `getMe` so a reply to that bot is recognized. Allowlist the group on all three. Register each webhook with `npm run set-webhook`.
 
 Pick one owner, for example `tg-bridge-helen`. In that Worker's `wrangler.toml`, uncomment the `TRANSCRIPT` binding with no `script_name`, and the `v2` migration that adds `SharedTranscript`. Deploy the owner first. On the other two, uncomment only the binding that sets `script_name = "tg-bridge-helen"`. Do not give them the migration. Deploy them after the owner is up. Turn privacy off, then remove each bot from the group and add it again so Telegram starts delivering ordinary messages.
 
@@ -281,7 +295,10 @@ Messages sent as a chat (anonymous group admins, or posts as a channel) carry `s
 | `PATH_PREFIX` | no | Mount prefix, for example `/bridge`. |
 | `WAKE_COMMANDS` | no | Default `/ask,/help`. |
 | `WAKE_NAMES` | no | Comma-separated names that wake this bot in a group. Empty is off. See [Group chats](#group-chats). |
-| `WAKE_ALL_NAMES` | no | Comma-separated words that wake every bridge listing them. Empty is off. |
+| `WAKE_ALL_NAMES` | no | Comma-separated words that wake every bridge listing them, and clear conversation focus. Empty is off. |
+| `PEER_WAKE_NAMES` | no | The other bots' names. A match keeps this bridge silent. Empty is off. |
+| `WAKE_ON_ANY_FROM` | no | Comma-separated user ids whose group messages wake bots with no explicit address. Empty is off. |
+| `FOCUS_WINDOW_SECONDS` | no | Default `600`. How long a one-bot conversation stays the focus. Clamped to 0–604800. |
 | `BOT_DISPLAY_NAME` | no | Name written on this bot's shared-transcript lines. Falls back to `TELEGRAM_BOT_USERNAME`. |
 | `SHARED_TRANSCRIPT` | no | Default `false`. When `true` on Workers with a `TRANSCRIPT` binding, `short_term` comes from the shared transcript. |
 | `OUTBOUND_API_KEY` | no | Key for proactive sends. At least 32 characters. |

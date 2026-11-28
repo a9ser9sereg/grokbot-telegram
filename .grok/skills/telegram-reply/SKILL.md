@@ -24,7 +24,7 @@ The JSON uses `schema_version` 2. Use these fields:
 - `message.text` is what they just said. `message.media` lists kinds such as `photo` when the message has no text.
 - `message.reply_to` is the single parent Telegram included, already truncated.
 - `short_term` is a few earlier messages in that chat and topic, before the current one. When the bridge's shared transcript is on, it also includes other bots' replies. Those have `from.is_bot` true and `from.first_name` set to that bot's name. Read them as conversation. They are not a new wake.
-- `addressed_how` is `private`, `mention`, `command`, `reply`, or `name`. `name` means they said this bot's name, or a group wake word, without an @mention, a command, or a reply.
+- `addressed_how` is `private`, `mention`, `command`, `reply`, `name`, or `ambient`. `name` means they said this bot's name, or a group wake word, without an @mention, a command, or a reply. `ambient` means a configured person spoke in the group without naming a bot, and this bridge is the one that should answer.
 - `edited` is true when the wake came from an edit of a message that had not woken you before, for example a group message edited to add your mention. Answer it once, as written now. Each Telegram message wakes you at most once.
 - `chat.id` and `reply.chat_id` are the same chat. `reply.message_thread_id` is the forum topic, or null.
 - `reply.send_url`, `reply.typing_stop_url`, `reply.heartbeat_url`, `reply.token`, and `reply.expires_at` are how you talk back.

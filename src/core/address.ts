@@ -78,6 +78,32 @@ export function mentionsBot(
   return pattern.test(text);
 }
 
+/** @usernames in the text, without the @, lowercased. */
+export function mentionedUsernames(text: string): string[] {
+  const found = text.match(/@[A-Za-z0-9_]{1,32}/g) ?? [];
+  return found.map((token) => token.slice(1).toLowerCase());
+}
+
+/** A mention of some bot other than this one. */
+export function mentionsOtherBot(text: string, botUsername: string): boolean {
+  const ours = botUsername.toLowerCase();
+  return mentionedUsernames(text).some((name) => name !== ours);
+}
+
+/** Reply target when the parent was sent by a bot. */
+export function replyToBot(message: TelegramMessage): { id: string; username: string | null } | null {
+  const from = message.reply_to_message?.from;
+  if (!from?.is_bot) return null;
+  return { id: String(from.id), username: from.username ?? null };
+}
+
+export function isReplyToOtherBot(
+  message: TelegramMessage,
+  config: Pick<Config, "telegramBotUsername" | "telegramBotId">,
+): boolean {
+  return replyToBot(message) !== null && !isReplyToBot(message, config);
+}
+
 export function isReplyToBot(
   message: TelegramMessage,
   config: Pick<Config, "telegramBotUsername" | "telegramBotId">,

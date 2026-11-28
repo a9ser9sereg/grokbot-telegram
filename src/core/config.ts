@@ -19,6 +19,12 @@ export interface Config {
   wakeNames: WakeNames;
   /** Whole-word group wake words. Every bridge that lists one wakes on it. */
   wakeAllNames: WakeNames;
+  /** Other bots' names. A match means this message is for someone else. */
+  peerWakeNames: WakeNames;
+  /** Telegram user ids whose group messages wake bots even with no explicit address. */
+  wakeOnAnyFrom: ReadonlySet<string>;
+  /** How long a one-bot conversation stays the focus. Seconds. */
+  focusWindowSeconds: number;
   /** Label written on this bot's transcript lines. Empty falls back to the username. */
   botDisplayName: string;
   /**
@@ -206,6 +212,10 @@ export function loadConfig(env: EnvSource): Config {
   const progressReaction = parseReaction(readString(env, "PROGRESS_REACTION"), problems);
   const wakeNames = parseWakeNames(readString(env, "WAKE_NAMES"), problems, "WAKE_NAMES");
   const wakeAllNames = parseWakeNames(readString(env, "WAKE_ALL_NAMES"), problems, "WAKE_ALL_NAMES");
+  const peerWakeNames = parseWakeNames(readString(env, "PEER_WAKE_NAMES"), problems, "PEER_WAKE_NAMES");
+  const rejectedAmbient: string[] = [];
+  const wakeOnAnyFrom = new Set(parseIdList(readString(env, "WAKE_ON_ANY_FROM"), rejectedAmbient));
+  if (rejectedAmbient.length > 0) problems.push("WAKE_ON_ANY_FROM");
   return {
     telegramBotToken: readString(env, "TELEGRAM_BOT_TOKEN"),
     telegramWebhookSecret: isValidWebhookSecret(webhookSecret) ? webhookSecret : "",
@@ -221,6 +231,9 @@ export function loadConfig(env: EnvSource): Config {
     wakeCommands: new Set(parseCommandList(readString(env, "WAKE_COMMANDS"))),
     wakeNames,
     wakeAllNames,
+    peerWakeNames,
+    wakeOnAnyFrom,
+    focusWindowSeconds: readBoundedInt(env, "FOCUS_WINDOW_SECONDS", 600, 0, 7 * 24 * 3600),
     botDisplayName: cleanLabel(readString(env, "BOT_DISPLAY_NAME")) ?? "",
     sharedTranscript: readBool(env, "SHARED_TRANSCRIPT"),
     replyTokenTtlSeconds: readBoundedInt(env, "REPLY_TOKEN_TTL_SECONDS", 1800, 60, 3600),

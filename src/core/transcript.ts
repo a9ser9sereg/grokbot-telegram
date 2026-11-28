@@ -21,22 +21,43 @@ export const TRANSCRIPT_LIMIT = 20;
 
 const MAX_MEMORY_SCOPES = 1000;
 
-export interface Transcript {
-  /**
-   * Store `message` and return the prior window, not including it.
-   * `limit` caps how many prior lines come back. The stored window is always
-   * at most {@link TRANSCRIPT_LIMIT}.
-   */
-  push(scopeKey: string, message: ContextMessage, limit: number): Promise<ContextMessage[]>;
+/**
+ * A stored line. Reply cues are how a later focus decision sees "replied to
+ * that bot". They are not part of the wake payload; short_term is re-cleaned
+ * down to ContextMessage.
+ */
+export interface TranscriptEntry extends ContextMessage {
+  reply_to_bot_id?: string;
+  reply_to_bot_username?: string;
 }
 
-export function normalizeTranscriptMessage(value: unknown): ContextMessage | null {
+export interface TranscriptRecord {
+  /** Lines from before this message, capped for short_term. */
+  prior: ContextMessage[];
+  /**
+   * The same history, up to the full buffer. Rows appended after this message
+   * was first stored (a sibling reply) are left out, so every bridge focuses
+   * from the state before this message.
+   */
+  preceding: TranscriptEntry[];
+}
+
+export interface Transcript {
+  /**
+   * Store `message` and return the window from before it.
+   * `limit` caps `prior`. The stored window and `preceding` are at most
+   * {@link TRANSCRIPT_LIMIT}.
+   */
+  push(scopeKey: string, message: TranscriptEntry, limit: number): Promise<TranscriptRecord>;
+}
+
+export function normalizeTranscriptMessage(value: unknown): TranscriptEntry | null {
   if (!value || typeof value !== "object") return null;
-  const raw = value as Partial<ContextMessage>;
+  const raw = value as Partial<TranscriptEntry>;
   if (typeof raw.message_id !== "number" || !Number.isSafeInteger(raw.message_id)) return null;
   const text = cleanText(typeof raw.text === "string" ? raw.text : "", CONTEXT_TEXT_LIMIT);
   if (!text) return null;
-  return {
+  const entry: TranscriptEntry = {
     message_id: raw.message_id,
     text,
     date: typeof raw.date === "number" && Number.isFinite(raw.date) ? Math.trunc(raw.date) : null,
@@ -45,6 +66,12 @@ export function normalizeTranscriptMessage(value: unknown): ContextMessage | nul
       : null,
     from: normalizeUser(raw.from),
   };
+  if (typeof raw.reply_to_bot_id === "string" && /^[0-9]{1,20}$/.test(raw.reply_to_bot_id)) {
+    entry.reply_to_bot_id = raw.reply_to_bot_id;
+  }
+  const replyUser = cleanLabel(typeof raw.reply_to_bot_username === "string" ? raw.reply_to_bot_username : undefined, 32);
+  if (replyUser) entry.reply_to_bot_username = replyUser;
+  return entry;
 }
 
 /** A line this bridge posted, labelled with this bot's display name. */
@@ -76,40 +103,46 @@ export function botTranscriptEntry(options: {
  * A repeated message_id replaces its row in place.
  */
 export function applyTranscriptPush(
-  previous: readonly ContextMessage[],
-  incoming: ContextMessage,
+  previous: readonly TranscriptEntry[],
+  incoming: TranscriptEntry,
   limit: number,
-): { prior: ContextMessage[]; next: ContextMessage[] } {
+): { prior: TranscriptEntry[]; preceding: TranscriptEntry[]; next: TranscriptEntry[] } {
   const stored = previous
     .map((item) => normalizeTranscriptMessage(item))
-    .filter((item): item is ContextMessage => item !== null)
+    .filter((item): item is TranscriptEntry => item !== null)
     .slice(-TRANSCRIPT_LIMIT);
   const message = normalizeTranscriptMessage(incoming);
   const returnLimit = clampLimit(limit);
-  if (!message) return { prior: stored.slice(-returnLimit), next: stored };
+  if (!message) {
+    return { prior: stored.slice(-returnLimit), preceding: stored, next: stored };
+  }
 
   const cutoff = message.date === null ? null : message.date - CONTEXT_MAX_AGE_SECONDS;
-  const fresh = (items: readonly ContextMessage[]) => items.filter((item) =>
+  const fresh = (items: readonly TranscriptEntry[]) => items.filter((item) =>
     cutoff === null || item.date === null || item.date >= cutoff);
 
   const index = stored.findIndex((item) => item.message_id === message.message_id);
   if (index >= 0) {
     const replaced = stored.slice();
     replaced[index] = message;
-    const next = fresh(replaced).slice(-TRANSCRIPT_LIMIT);
-    const prior = next.filter((item) => item.message_id !== message.message_id).slice(-returnLimit);
-    return { prior, next };
+    const aged = fresh(replaced);
+    const at = aged.findIndex((item) => item.message_id === message.message_id);
+    // Rows after this one were appended later (a sibling reply). Leave them
+    // out so every bridge reads the history from before this message.
+    const preceding = (at < 0 ? aged : aged.slice(0, at)).slice(-TRANSCRIPT_LIMIT);
+    return { prior: preceding.slice(-returnLimit), preceding, next: aged.slice(-TRANSCRIPT_LIMIT) };
   }
   const aged = fresh(stored);
+  const preceding = aged.slice(-TRANSCRIPT_LIMIT);
   const next = [...aged, message].slice(-TRANSCRIPT_LIMIT);
-  return { prior: aged.slice(-returnLimit), next };
+  return { prior: preceding.slice(-returnLimit), preceding, next };
 }
 
 export class MemoryTranscript implements Transcript {
-  private readonly scopes = new Map<string, ContextMessage[]>();
+  private readonly scopes = new Map<string, TranscriptEntry[]>();
 
-  async push(scopeKey: string, message: ContextMessage, limit: number): Promise<ContextMessage[]> {
-    const { prior, next } = applyTranscriptPush(this.scopes.get(scopeKey) ?? [], message, limit);
+  async push(scopeKey: string, message: TranscriptEntry, limit: number): Promise<TranscriptRecord> {
+    const { prior, preceding, next } = applyTranscriptPush(this.scopes.get(scopeKey) ?? [], message, limit);
     this.scopes.delete(scopeKey);
     this.scopes.set(scopeKey, next);
     while (this.scopes.size > MAX_MEMORY_SCOPES) {
@@ -117,7 +150,7 @@ export class MemoryTranscript implements Transcript {
       if (oldest === undefined) break;
       this.scopes.delete(oldest);
     }
-    return prior;
+    return { prior, preceding };
   }
 }
 

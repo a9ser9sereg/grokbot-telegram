@@ -30,8 +30,8 @@
     "timestamp": { "type": "string", "format": "date-time" },
     "edited": { "type": "boolean", "description": "True when the wake came from an edited_message whose original never woke the bot. Each Telegram message wakes at most once: edits of a message that already woke the bot are not forwarded." },
     "addressed_how": {
-      "enum": ["private", "mention", "command", "reply", "name"],
-      "description": "name: the text said this bot's WAKE_NAMES, or a WAKE_ALL_NAMES word, without an @mention, command, or reply."
+      "enum": ["private", "mention", "command", "reply", "name", "ambient"],
+      "description": "name: this bot's WAKE_NAMES, or a WAKE_ALL_NAMES word. ambient: WAKE_ON_ANY_FROM spoke in the group without naming a bot. Focus may still silence the bridges that are not the current conversation."
     },
     "command": { "type": ["string", "null"] },
     "chat": {

@@ -1,7 +1,7 @@
 import type { DoNamespace } from "./backend.js";
 import type { DoStorage } from "./do-storage.js";
 import { chatIdFromScope } from "../../core/store.js";
-import { applyTranscriptPush, normalizeTranscriptMessage, type Transcript } from "../../core/transcript.js";
+import { applyTranscriptPush, normalizeTranscriptMessage, type Transcript, type TranscriptEntry } from "../../core/transcript.js";
 import type { ContextMessage } from "../../core/types.js";
 
 /**
@@ -36,13 +36,20 @@ export function createDurableTranscript(namespace: DoNamespace): Transcript {
         body: JSON.stringify({ op: "transcript.push", scopeKey, message, limit }),
       });
       if (!response.ok) throw new Error(`durable_object_${response.status}`);
-      const result = (await response.json()) as { prior?: unknown };
-      if (!Array.isArray(result.prior)) return [];
-      return result.prior
-        .map((item) => normalizeTranscriptMessage(item))
-        .filter((item): item is ContextMessage => item !== null);
+      const result = (await response.json()) as { prior?: unknown; preceding?: unknown };
+      return {
+        prior: normalizeList(result.prior),
+        preceding: normalizeList(result.preceding ?? result.prior),
+      };
     },
   };
+}
+
+function normalizeList(value: unknown): TranscriptEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => normalizeTranscriptMessage(item))
+    .filter((item): item is TranscriptEntry => item !== null);
 }
 
 export async function handleTranscriptFetch(storage: DoStorage, request: Request): Promise<Response> {
@@ -57,7 +64,7 @@ export async function handleTranscriptFetch(storage: DoStorage, request: Request
   }
   const key = `t:${body.scopeKey}`;
   const previous = (await storage.get<ContextMessage[]>(key)) ?? [];
-  const { prior, next } = applyTranscriptPush(previous, body.message, body.limit ?? 20);
+  const { prior, preceding, next } = applyTranscriptPush(previous, body.message, body.limit ?? 20);
   await storage.put(key, next);
-  return Response.json({ ok: true, prior });
+  return Response.json({ ok: true, prior, preceding });
 }

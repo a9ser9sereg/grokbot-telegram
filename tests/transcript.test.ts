@@ -345,13 +345,13 @@ describe("transcript durable object", () => {
     const scope = scopeKey("-500", null);
     await helen.push(scope, line(1, "от человека"), 20);
     const prior = await ember.push(scope, line(2, "я".repeat(1500), 1_700_000_000, true), 20);
-    expect(prior.map((item) => item.text)).toEqual(["от человека"]);
+    expect(prior.prior.map((item) => item.text)).toEqual(["от человека"]);
     const other = await helen.push(scopeKey("-77", null), line(3, "другой чат"), 20);
-    expect(other).toEqual([]);
+    expect(other.prior).toEqual([]);
     const root = await ember.push(scopeKey("-500", 4), line(4, "тема"), 20);
-    expect(root).toEqual([]);
+    expect(root.prior).toEqual([]);
     const next = await helen.push(scope, line(5, "ещё"), 20);
-    expect(next.map((item) => item.text)).toEqual(["от человека", "я".repeat(1000)]);
+    expect(next.prior.map((item) => item.text)).toEqual(["от человека", "я".repeat(1000)]);
   });
 
   it("tells /healthz when the flag is on and the binding is missing", async () => {

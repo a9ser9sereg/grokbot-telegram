@@ -1,13 +1,14 @@
-import { classifyAddress, messageText, senderUser, topicThreadId } from "./address.js";
+import { messageText, replyToBot, senderUser, topicThreadId } from "./address.js";
 import { isAllowlisted } from "./allowlist.js";
 import { secretsEqual } from "./crypto.js";
 import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
 import { forwardToGrok } from "./grok.js";
 import { json, readLimitedBody } from "./http.js";
+import { resolveWake } from "./focus.js";
 import { buildWakeEvent, toContextMessage } from "./payload.js";
 import { MESSAGE_CLAIM_TTL_MS, rateChatKey, rateUserKey, scopeKey } from "./store.js";
-import { TRANSCRIPT_LIMIT } from "./transcript.js";
+import { TRANSCRIPT_LIMIT, type TranscriptEntry } from "./transcript.js";
 import { fastGreetingReply } from "./text.js";
 import { TELEGRAM_SECRET_HEADER, type ContextMessage, type TelegramMessage, type TelegramUpdate, type TypingStart } from "./types.js";
 
@@ -126,14 +127,15 @@ async function handleClaimedUpdate(
 
   const threadId = topicThreadId(message);
   const scope = scopeKey(chatId, threadId);
-  const contextMessage = toContextMessage(message);
-  const shortTerm = await rememberContext(deps, scope, chatId, contextMessage);
+  const contextMessage = contextEntry(message);
+  const remembered = await rememberContext(deps, scope, chatId, contextMessage);
 
-  const address = classifyAddress(message, deps.config);
+  // Recorded first, then decided from the history that was already there.
+  const address = resolveWake(message, deps.config, remembered.preceding);
   if (!address.addressed || !address.how) {
     deps.log({
       event: "update_dropped",
-      reason: "not_addressed",
+      reason: address.silence ?? "not_addressed",
       update_id: update.update_id,
       chat_id: chatId,
       user_id: userId,
@@ -180,7 +182,7 @@ async function handleClaimedUpdate(
     updateId: update.update_id,
     addressedHow: address.how,
     command: address.command,
-    shortTerm,
+    shortTerm: remembered.shortTerm,
     nowMs: now,
   });
   if (!wake) {
@@ -235,28 +237,42 @@ async function handleClaimedUpdate(
  * own human lines. When the shared transcript is on, its window wins: that is
  * the one that also holds the other bots' replies.
  */
+function contextEntry(message: TelegramMessage): TranscriptEntry | null {
+  const base = toContextMessage(message);
+  if (!base) return null;
+  const reply = replyToBot(message);
+  if (!reply) return base;
+  return {
+    ...base,
+    reply_to_bot_id: reply.id,
+    ...(reply.username ? { reply_to_bot_username: reply.username } : {}),
+  };
+}
+
 async function rememberContext(
   deps: AppDeps,
   scope: string,
   chatId: string,
-  contextMessage: ContextMessage | null,
-): Promise<ContextMessage[]> {
-  if (!contextMessage) return [];
+  contextMessage: TranscriptEntry | null,
+): Promise<{ shortTerm: ContextMessage[]; preceding: TranscriptEntry[] | null }> {
+  if (!contextMessage) return { shortTerm: [], preceding: null };
   const local = await deps.store.pushContext(scope, contextMessage, deps.config.contextLimit);
-  if (!deps.config.sharedTranscript || !deps.transcript) return local;
+  if (!deps.config.sharedTranscript || !deps.transcript) return { shortTerm: local, preceding: null };
   try {
-    return await deps.transcript.push(
+    const recorded = await deps.transcript.push(
       scope,
       contextMessage,
       Math.min(deps.config.contextLimit, TRANSCRIPT_LIMIT),
     );
+    return { shortTerm: recorded.prior, preceding: recorded.preceding };
   } catch (err) {
     deps.log({
       event: "transcript_failed",
       chat_id: chatId,
       error: err instanceof Error ? err.name : "error",
     });
-    return local;
+    // No shared snapshot, so focus cannot silence anyone.
+    return { shortTerm: local, preceding: null };
   }
 }
 
