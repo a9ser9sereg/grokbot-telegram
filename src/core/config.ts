@@ -26,6 +26,8 @@ export interface Config {
   peerWakeNames: WakeNames;
   /** Other bots' Telegram usernames, without @, lowercased. Only these @mentions count as another bot. */
   peerBotUsernames: ReadonlySet<string>;
+  /** Other bots' Telegram user ids. A reply to one of these is for that bot, even if is_bot is missing. */
+  peerBotIds: ReadonlySet<string>;
   /** Telegram user ids whose group messages wake bots even with no explicit address. */
   wakeOnAnyFrom: ReadonlySet<string>;
   /** How long a one-bot conversation stays the focus. Seconds. */
@@ -254,6 +256,9 @@ export function loadConfig(env: EnvSource): Config {
   const wakeAllNames = parseWakeNames(readString(env, "WAKE_ALL_NAMES"), problems, "WAKE_ALL_NAMES");
   const peerWakeNames = parseWakeNames(readString(env, "PEER_WAKE_NAMES"), problems, "PEER_WAKE_NAMES");
   const peerBotUsernames = parseBotUsernames(readString(env, "PEER_BOT_USERNAMES"), problems, "PEER_BOT_USERNAMES");
+  const rejectedPeerIds: string[] = [];
+  const peerBotIds = new Set(parseIdList(readString(env, "PEER_BOT_IDS"), rejectedPeerIds));
+  if (rejectedPeerIds.length > 0) problems.push("PEER_BOT_IDS");
   const rejectedAmbient: string[] = [];
   const wakeOnAnyFrom = new Set(parseIdList(readString(env, "WAKE_ON_ANY_FROM"), rejectedAmbient));
   if (rejectedAmbient.length > 0) problems.push("WAKE_ON_ANY_FROM");
@@ -274,6 +279,7 @@ export function loadConfig(env: EnvSource): Config {
     wakeAllNames,
     peerWakeNames,
     peerBotUsernames,
+    peerBotIds,
     wakeOnAnyFrom,
     focusWindowSeconds: readBoundedInt(env, "FOCUS_WINDOW_SECONDS", 600, 0, 7 * 24 * 3600),
     batchWindowMs,

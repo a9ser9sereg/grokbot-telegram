@@ -94,18 +94,32 @@ export function mentionsOtherBot(text: string, peerUsernames: ReadonlySet<string
   return mentionedUsernames(text).some((name) => peerUsernames.has(name));
 }
 
-/** Reply target when the parent was sent by a bot. */
-export function replyToBot(message: TelegramMessage): { id: string; username: string | null } | null {
+/** Peer usernames and ids used to recognise another bot in a reply parent. */
+export type PeerBotConfig = Pick<
+  Config,
+  "telegramBotUsername" | "telegramBotId" | "peerBotUsernames" | "peerBotIds"
+>;
+
+/** Reply target when the parent was sent by a bot, or by a known peer (Telegram sometimes omits is_bot). */
+export function replyToBot(
+  message: TelegramMessage,
+  peers?: Pick<Config, "peerBotUsernames" | "peerBotIds">,
+): { id: string; username: string | null } | null {
   const from = message.reply_to_message?.from;
-  if (!from?.is_bot) return null;
+  if (!from) return null;
+  const username = from.username?.toLowerCase() ?? null;
+  const knownPeer = Boolean(
+    peers && (
+      (username && peers.peerBotUsernames.has(username)) ||
+      peers.peerBotIds.has(String(from.id))
+    ),
+  );
+  if (from.is_bot !== true && !knownPeer) return null;
   return { id: String(from.id), username: from.username ?? null };
 }
 
-export function isReplyToOtherBot(
-  message: TelegramMessage,
-  config: Pick<Config, "telegramBotUsername" | "telegramBotId">,
-): boolean {
-  return replyToBot(message) !== null && !isReplyToBot(message, config);
+export function isReplyToOtherBot(message: TelegramMessage, config: PeerBotConfig): boolean {
+  return replyToBot(message, config) !== null && !isReplyToBot(message, config);
 }
 
 export function isReplyToBot(

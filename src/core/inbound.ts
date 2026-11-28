@@ -134,7 +134,7 @@ async function handleClaimedUpdate(
   if (owner && !edited && !isForwarded(message) && isResetRequest(message, deps.config.telegramBotUsername)) {
     return handleReset(deps, update.update_id, message, chatId, scope);
   }
-  const contextMessage = contextEntry(message);
+  const contextMessage = contextEntry(message, deps.config);
   const remembered = await rememberContext(deps, scope, chatId, contextMessage);
 
   // Recorded first, then decided from the history that was already there.
@@ -247,14 +247,14 @@ async function handleClaimedUpdate(
  * own human lines. When the shared transcript is on, its window wins: that is
  * the one that also holds the other bots' replies.
  */
-function contextEntry(message: TelegramMessage): TranscriptEntry | null {
+function contextEntry(message: TelegramMessage, config: AppDeps["config"]): TranscriptEntry | null {
   const plain = toContextMessage(message);
   if (!plain) return null;
   // A forward is marked in its text, and flagged so it never counts as the owner steering.
   const base: TranscriptEntry = isForwarded(message)
     ? { ...plain, text: cleanText(`[forwarded] ${plain.text}`, CONTEXT_TEXT_LIMIT), forwarded: true }
     : plain;
-  const reply = replyToBot(message);
+  const reply = replyToBot(message, config);
   if (!reply) return base;
   return {
     ...base,

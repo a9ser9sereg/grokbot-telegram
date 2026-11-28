@@ -1,5 +1,6 @@
 import {
   classifyAddress,
+  isReplyToBot,
   isReplyToOtherBot,
   mentionedUsernames,
   mentionsOtherBot,
@@ -39,6 +40,7 @@ type FocusConfig = Pick<
   | "wakeAllNames"
   | "peerWakeNames"
   | "peerBotUsernames"
+  | "peerBotIds"
   | "wakeOnAnyFrom"
   | "focusWindowSeconds"
   | "botDisplayName"
@@ -60,7 +62,11 @@ export function resolveWake(
   if (explicit.addressed && explicit.how) {
     return { addressed: true, how: explicit.how, command: explicit.command, silence: null };
   }
-  if (directedElsewhere(message, config)) {
+  // Telegram may omit `from` on a reply parent this bot has already stored.
+  if (replyToSelfInHistory(message, config, preceding)) {
+    return { addressed: true, how: "reply", command: explicit.command, silence: null };
+  }
+  if (directedElsewhere(message, config, preceding)) {
     return { addressed: false, how: null, command: explicit.command, silence: "addressed_elsewhere" };
   }
   if (!isAmbientSpeaker(message, config)) {
@@ -150,11 +156,48 @@ function replyCueIsOther(entry: TranscriptEntry, config: FocusConfig): boolean {
   return !replyCueIsSelf(entry, config);
 }
 
-function directedElsewhere(message: TelegramMessage, config: FocusConfig): boolean {
+function directedElsewhere(
+  message: TelegramMessage,
+  config: FocusConfig,
+  preceding: readonly TranscriptEntry[] | null,
+): boolean {
   const text = messageText(message);
   if (textHasWakeName(text, config.peerWakeNames)) return true;
   if (mentionsOtherBot(text, config.peerBotUsernames)) return true;
-  return isReplyToOtherBot(message, config);
+  if (isReplyToOtherBot(message, config)) return true;
+  // Telegram may omit from or is_bot on a reply parent that this bot never received.
+  // If the parent id is already in the transcript as another bot's line, stay silent.
+  return replyToPeerInHistory(message, config, preceding);
+}
+
+function replyToSelfInHistory(
+  message: TelegramMessage,
+  config: FocusConfig,
+  preceding: readonly TranscriptEntry[] | null,
+): boolean {
+  const parent = parentFromHistory(message, preceding);
+  return Boolean(parent?.from && isSelfBot(parent.from, config));
+}
+
+/** True when reply_to_message points at a sibling bot's line in the shared history. */
+export function replyToPeerInHistory(
+  message: TelegramMessage,
+  config: FocusConfig,
+  preceding: readonly TranscriptEntry[] | null,
+): boolean {
+  if (isReplyToBot(message, config)) return false;
+  const parent = parentFromHistory(message, preceding);
+  if (!parent?.from?.is_bot) return false;
+  return !isSelfBot(parent.from, config);
+}
+
+function parentFromHistory(
+  message: TelegramMessage,
+  preceding: readonly TranscriptEntry[] | null,
+): TranscriptEntry | null {
+  const parentId = message.reply_to_message?.message_id;
+  if (typeof parentId !== "number" || !preceding) return null;
+  return preceding.find((item) => item.message_id === parentId) ?? null;
 }
 
 function isAmbientSpeaker(message: TelegramMessage, config: FocusConfig): boolean {
