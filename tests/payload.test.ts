@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { encodeWakeBody } from "../src/core/grok.js";
-import { SHORT_TERM_BYTES_LIMIT, capShortTerm } from "../src/core/payload.js";
+import { loadConfig } from "../src/core/config.js";
+import { SHORT_TERM_BYTES_LIMIT, TRIM_MARK, WAKE_BODY_BYTES_LIMIT, buildWakeEvent, capShortTerm, wakeBodyBytes } from "../src/core/payload.js";
 import { cleanLabel, cleanText, truncateText } from "../src/core/text.js";
 import { SCHEMA_VERSION, type ContextMessage, type WakeEvent } from "../src/core/types.js";
 import { createTestApp, dmUpdate, groupUpdate, postUpdate, testEnv } from "./helpers.js";
@@ -75,17 +76,18 @@ describe("wake JSON layout and short_term budget", () => {
     await postUpdate(app.deps, app.tasks, dmUpdate("hi"));
     const payload = app.calls.find((item) => item.url.startsWith("https://grok.example/hook"))?.body as WakeEvent;
     const keys = Object.keys(payload);
-    expect(keys.slice(0, 5)).toEqual(["schema_version", "reply", "chat", "from", "message"]);
-    expect(keys.indexOf("reply")).toBeLessThan(keys.indexOf("short_term"));
+    expect(keys.slice(0, 3)).toEqual(["schema_version", "reply", "message"]);
+    expect(keys.indexOf("reply")).toBeLessThan(keys.indexOf("message"));
     expect(keys.indexOf("message")).toBeLessThan(keys.indexOf("short_term"));
     expect(keys.indexOf("reply")).toBeLessThan(keys.indexOf("untrusted_content_notice"));
     const raw = encodeWakeBody(payload);
-    expect(raw.indexOf('"reply"')).toBeLessThan(raw.indexOf('"short_term"'));
+    expect(raw.indexOf('"reply"')).toBeLessThan(raw.indexOf('"message"'));
+    expect(raw.indexOf('"message"')).toBeLessThan(raw.indexOf('"short_term"'));
     expect(raw.indexOf('"token"')).toBeLessThan(raw.indexOf('"short_term"'));
     const prefix = raw.slice(0, raw.indexOf('"short_term"'));
     expect(prefix).toContain('"send_url"');
     expect(prefix).toContain('"send_file_url"');
-    expect(new TextEncoder().encode(prefix).length).toBeLessThan(8 * 1024);
+    expect(new TextEncoder().encode(raw).length).toBeLessThanOrEqual(WAKE_BODY_BYTES_LIMIT);
   });
 
   it("keeps the newest short_term lines under the UTF-8 budget, including a 20-line Cyrillic window", async () => {
@@ -128,5 +130,58 @@ describe("wake JSON layout and short_term budget", () => {
     expect(kept.at(-1)?.text).toBe("newest-marker");
     expect(kept.some((item) => item.message_id === 1)).toBe(false);
     if (kept.length > 1) expect(kept[0]?.text.length).toBeLessThan(80);
+  });
+});
+
+describe("wake body budget including a batch", () => {
+  it("fits a 25-message Cyrillic burst plus 20 short_term lines in 16 KiB, with reply and every batch id", async () => {
+    const config = loadConfig(testEnv());
+    const line = "я".repeat(2000);
+    const burst = Array.from({ length: 25 }, (_, i) => ({
+      message_id: 100 + i,
+      date: 1_700_000_000 + i,
+      text: `${i}:${line}`,
+      chat: { id: -500, type: "supergroup", title: "Лаборатория" },
+      from: { id: 452272222, is_bot: false, first_name: "Алексей" },
+      ...(i % 2 === 0
+        ? { document: { file_id: `file_${"A".repeat(40)}_${i}`, file_name: "отдел.pdf", mime_type: "application/pdf", file_size: 12_000 } }
+        : {}),
+    }));
+    const shortTerm = Array.from({ length: 20 }, (_, i) => ({
+      message_id: i + 1,
+      text: `${i}:${"ж".repeat(1000)}`,
+      date: 1_700_000_000,
+      message_thread_id: null,
+      from: { id: "42", username: "ada", first_name: "Ада", last_name: null, is_bot: false },
+    }));
+    const wake = await buildWakeEvent({
+      config,
+      message: burst[0]!,
+      edited: false,
+      updateId: 99,
+      addressedHow: "ambient",
+      command: null,
+      shortTerm,
+      nowMs: 1_700_000_000_000,
+      burst,
+    });
+    expect(wake).not.toBeNull();
+    const raw = encodeWakeBody(wake!);
+    const keys = Object.keys(wake!);
+    expect(keys.slice(0, 4)).toEqual(["schema_version", "reply", "message", "batch"]);
+    expect(keys.at(-1)).toBe("short_term");
+    expect(raw.indexOf('"reply"')).toBeLessThan(raw.indexOf('"message"'));
+    expect(raw.indexOf('"message"')).toBeLessThan(raw.indexOf('"batch"'));
+    expect(raw.indexOf('"batch"')).toBeLessThan(raw.indexOf('"short_term"'));
+    expect(new TextEncoder().encode(raw).length).toBeLessThanOrEqual(WAKE_BODY_BYTES_LIMIT);
+    expect(wakeBodyBytes(wake!)).toBeLessThanOrEqual(WAKE_BODY_BYTES_LIMIT);
+    expect(wake!.reply.token.length).toBeGreaterThan(8);
+    expect(wake!.reply.send_url).toContain("/send");
+    expect(wake!.batch?.size).toBe(25);
+    expect(wake!.batch?.omitted).toBe(0);
+    expect(wake!.batch?.messages.map((item) => item.message_id)).toEqual(burst.map((item) => item.message_id));
+    expect(wake!.batch?.messages.some((item) => item.text.includes("обрезано") || item.text.includes(TRIM_MARK.trim()))).toBe(true);
+    expect(wake!.message.files.length + (wake!.batch?.messages.reduce((n, item) => n + item.files.length, 0) ?? 0)).toBeGreaterThan(0);
+    expect(wake!.batch?.messages.some((item) => item.files.some((file) => file.download_url !== null))).toBe(true);
   });
 });

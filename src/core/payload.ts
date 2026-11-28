@@ -15,16 +15,16 @@ import type {
   WakeEvent,
 } from "./types.js";
 import { SCHEMA_VERSION } from "./types.js";
+import { encodeWakeBody } from "./grok.js";
 
 export const MESSAGE_TEXT_LIMIT = 4000;
 export const CONTEXT_TEXT_LIMIT = 1000;
-/** UTF-8 budget for the short_term JSON array, so a long window cannot push reply off a truncated webhook body. */
-export const SHORT_TERM_BYTES_LIMIT = 16 * 1024;
-/** UTF-8 budget for batch.messages. */
-export const BATCH_BYTES_LIMIT = 16 * 1024;
-/** Target size of the whole wake body. short_term shrinks first when reply, message and batch are large. */
-export const WAKE_BODY_BYTES_TARGET = 40 * 1024;
-const MIN_SHORT_TERM_BYTES = 2 * 1024;
+/** UTF-8 budget for the whole encoded wake body (reply, message, batch, short_term). */
+export const WAKE_BODY_BYTES_LIMIT = 16 * 1024;
+/** @deprecated The whole body now shares {@link WAKE_BODY_BYTES_LIMIT}. Kept as an alias. */
+export const SHORT_TERM_BYTES_LIMIT = WAKE_BODY_BYTES_LIMIT;
+/** Marker appended when a text field is shortened to fit the wake budget. */
+export const TRIM_MARK = " … [обрезано]";
 
 function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length;
@@ -118,6 +118,68 @@ function cleanContextMessage(item: ContextMessage): ContextMessage {
   };
 }
 
+export function wakeBodyBytes(event: WakeEvent): number {
+  return utf8Bytes(encodeWakeBody(event));
+}
+
+function contentOf(text: string): string {
+  return text.endsWith(TRIM_MARK) ? text.slice(0, text.length - TRIM_MARK.length) : text;
+}
+
+function withTrimMark(content: string, maxChars: number): string {
+  if (maxChars <= 0) return TRIM_MARK.trim();
+  return truncateText(content, maxChars) + TRIM_MARK;
+}
+
+/**
+ * Shrink the longest texts first (message, reply_to, batch.messages) until the
+ * encoded body fits `limit`. All batch ids are kept if a stub still fits;
+ * otherwise later non-primary messages are dropped and `batch.omitted` rises.
+ */
+export function fitWakeBody(event: WakeEvent, limit = WAKE_BODY_BYTES_LIMIT): WakeEvent {
+  const shrink = (): boolean => {
+    type Slot = { get: () => string; set: (value: string) => void };
+    const slots: Slot[] = [{ get: () => event.message.text, set: (value) => { event.message.text = value; } }];
+    if (event.message.reply_to) {
+      const replyTo = event.message.reply_to;
+      slots.push({ get: () => replyTo.text, set: (value) => { replyTo.text = value; } });
+    }
+    for (const item of event.batch?.messages ?? []) {
+      slots.push({ get: () => item.text, set: (value) => { item.text = value; } });
+    }
+    let longest: Slot | null = null;
+    let longestLen = 0;
+    for (const slot of slots) {
+      const len = contentOf(slot.get()).length;
+      if (len > longestLen) {
+        longest = slot;
+        longestLen = len;
+      }
+    }
+    if (!longest || longestLen === 0) return false;
+    const next = Math.max(0, Math.min(longestLen - 1, Math.floor(longestLen * 0.7)));
+    longest.set(withTrimMark(contentOf(longest.get()), next));
+    return true;
+  };
+
+  while (wakeBodyBytes(event) > limit) {
+    if (shrink()) continue;
+    const batch = event.batch;
+    if (!batch || batch.messages.length === 0) break;
+    let dropAt = -1;
+    for (let i = batch.messages.length - 1; i >= 0; i -= 1) {
+      if (batch.messages[i]?.message_id !== batch.primary_message_id) {
+        dropAt = i;
+        break;
+      }
+    }
+    if (dropAt < 0) break;
+    batch.messages.splice(dropAt, 1);
+    batch.omitted += 1;
+  }
+  return event;
+}
+
 export async function buildWakeEvent(options: {
   config: Config;
   message: TelegramMessage;
@@ -169,8 +231,8 @@ export async function buildWakeEvent(options: {
   const batch = options.burst && options.burst.length > 1
     ? await buildBatch(options.burst, message.message_id, fileOptions)
     : undefined;
-  // reply and the current message go first so a truncated webhook body still
-  // carries the token and send URLs. short_term is last and size-capped.
+  // reply, then message, then batch, so a truncated webhook body still has the
+  // token, the current message, and the burst ids. short_term takes what is left.
   const event: WakeEvent = {
     schema_version: SCHEMA_VERSION,
     reply: {
@@ -184,13 +246,6 @@ export async function buildWakeEvent(options: {
       chat_id: chatId,
       message_thread_id: threadId,
     },
-    chat: {
-      id: chatId,
-      type: message.chat.type,
-      title: cleanLabel(message.chat.title, 128),
-      username: cleanLabel(message.chat.username, 32),
-    },
-    from: toPublicUser(senderUser(message)),
     message: {
       message_id: message.message_id,
       text: cleanText(messageText(message), MESSAGE_TEXT_LIMIT),
@@ -201,6 +256,14 @@ export async function buildWakeEvent(options: {
       reply_to: replyTo,
       forward_origin: forwardOrigin(message),
     },
+    ...(batch ? { batch } : {}),
+    chat: {
+      id: chatId,
+      type: message.chat.type,
+      title: cleanLabel(message.chat.title, 128),
+      username: cleanLabel(message.chat.username, 32),
+    },
+    from: toPublicUser(senderUser(message)),
     addressed_how: options.addressedHow,
     command: options.command,
     edited: options.edited,
@@ -208,12 +271,15 @@ export async function buildWakeEvent(options: {
     idempotency_key: String(options.updateId),
     timestamp: new Date(options.nowMs).toISOString(),
     untrusted_content_notice: UNTRUSTED_CONTENT_NOTICE,
-    ...(batch ? { batch } : {}),
     short_term: [],
   };
-  const used = utf8Bytes(JSON.stringify(event));
-  const room = Math.min(SHORT_TERM_BYTES_LIMIT, Math.max(MIN_SHORT_TERM_BYTES, WAKE_BODY_BYTES_TARGET - used));
+  fitWakeBody(event, WAKE_BODY_BYTES_LIMIT);
+  const used = wakeBodyBytes(event);
+  const room = Math.max(0, WAKE_BODY_BYTES_LIMIT - used + utf8Bytes("[]"));
   event.short_term = capShortTerm(options.shortTerm, room);
+  while (event.short_term.length > 0 && wakeBodyBytes(event) > WAKE_BODY_BYTES_LIMIT) {
+    event.short_term.shift();
+  }
   return event;
 }
 
@@ -223,10 +289,8 @@ async function buildBatch(
   fileOptions: Omit<Parameters<typeof wakeFiles>[0], "message">,
 ): Promise<WakeBatch> {
   const kept: BatchMessage[] = [];
-  let bytes = 2;
-  let omitted = 0;
   for (const item of messages) {
-    const entry: BatchMessage = {
+    kept.push({
       message_id: item.message_id,
       date: item.date ?? null,
       text: cleanText(messageText(item), MESSAGE_TEXT_LIMIT),
@@ -234,14 +298,7 @@ async function buildBatch(
       files: await wakeFiles({ ...fileOptions, message: item }),
       forward_origin: forwardOrigin(item),
       reply_to_message_id: item.reply_to_message?.message_id ?? null,
-    };
-    const size = utf8Bytes(JSON.stringify(entry)) + 1;
-    if (bytes + size > BATCH_BYTES_LIMIT) {
-      omitted += 1;
-      continue;
-    }
-    bytes += size;
-    kept.push(entry);
+    });
   }
-  return { size: messages.length, primary_message_id: primaryId, messages: kept, omitted };
+  return { size: messages.length, primary_message_id: primaryId, messages: kept, omitted: 0 };
 }

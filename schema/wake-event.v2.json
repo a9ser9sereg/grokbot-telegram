@@ -73,13 +73,13 @@
     },
     "batch": {
       "type": "object",
-      "description": "Present only when the owner sent a burst of messages that arrive as this one wake. message is the first of them that addressed this bot (or the first one); batch.messages lists all of them, oldest first, including that one. Forwarded messages carry forward_origin. Answer the whole burst once.",
+      "description": "Present only when the owner sent a burst of messages that arrive as this one wake. message is the first of them that addressed this bot (or the first one); batch.messages lists them, oldest first, including that one, after reply and message in the JSON. Texts may end with a trim mark. Forwarded messages carry forward_origin. Answer the whole burst once.",
       "additionalProperties": false,
       "required": ["size", "primary_message_id", "messages", "omitted"],
       "properties": {
         "size": { "type": "integer", "minimum": 2 },
         "primary_message_id": { "type": "integer" },
-        "omitted": { "type": "integer", "minimum": 0, "description": "Messages left out of messages because the 16 KiB size budget ran out." },
+        "omitted": { "type": "integer", "minimum": 0, "description": "Messages left out of messages because the 16 KiB wake-body budget ran out even after shortening texts." },
         "messages": {
           "type": "array",
           "items": {
@@ -101,7 +101,7 @@
     },
     "short_term": {
       "type": "array",
-      "description": "Prior text or caption messages from this chat and topic. The current message is not included. With SHARED_TRANSCRIPT off, these are messages this bridge received. With it on, the window is the shared transcript: human lines plus replies sibling bridges sent via /send. Those have from.is_bot true and from.first_name set to that bot's display name. Bot lines never start a wake. Each line is capped at 1000 characters, and the array is capped at 16 KiB UTF-8, dropping older lines first.",
+      "description": "Prior text or caption messages from this chat and topic. The current message is not included. With SHARED_TRANSCRIPT off, these are messages this bridge received. With it on, the window is the shared transcript: human lines plus replies sibling bridges sent via /send. Those have from.is_bot true and from.first_name set to that bot's display name. Bot lines never start a wake. Each line is capped at 1000 characters. The whole encoded wake body is capped at 16 KiB UTF-8; short_term is last and only gets the remaining budget, dropping older lines first.",
       "items": {
         "type": "object",
         "additionalProperties": false,
