@@ -75,7 +75,9 @@ export async function startNodeServer(options: {
   });
   const server = createServer(async (req, res) => {
     try {
-      const request = await nodeRequestToWeb(req, deps.config.maxBodyBytes);
+      // A file upload is raw bytes, so it gets the file cap; every other route keeps the small body cap.
+      const isFileUpload = req.method === "POST" && (req.url ?? "").split("?")[0]?.replace(/\/+$/, "").endsWith("/send/file");
+      const request = await nodeRequestToWeb(req, isFileUpload ? deps.config.maxFileBytes : deps.config.maxBodyBytes);
       const response = await handleRequest(request, deps);
       await writeNodeResponse(res, response);
     } catch (err) {

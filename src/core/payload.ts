@@ -2,6 +2,7 @@ import type { Config } from "./config.js";
 import { signReplyToken } from "./crypto.js";
 import { messageText, senderUser, topicThreadId } from "./address.js";
 import { cleanLabel, cleanText, joinUrl, mediaKinds } from "./text.js";
+import { filePlaceholder, wakeFiles } from "./files.js";
 import type { ContextMessage, PublicUser, ReplyClaims, TelegramMessage, TelegramUser, WakeEvent } from "./types.js";
 import { SCHEMA_VERSION } from "./types.js";
 
@@ -26,7 +27,7 @@ export function toPublicUser(user: TelegramUser | undefined): PublicUser | null 
 }
 
 export function toContextMessage(message: TelegramMessage): ContextMessage | null {
-  const text = cleanText(messageText(message), CONTEXT_TEXT_LIMIT);
+  const text = cleanText(messageText(message), CONTEXT_TEXT_LIMIT) || cleanText(filePlaceholder(message), CONTEXT_TEXT_LIMIT);
   if (!text) return null;
   return {
     message_id: message.message_id,
@@ -83,11 +84,21 @@ export async function buildWakeEvent(options: {
     exp: expSeconds,
   };
   const token = await signReplyToken(config.replyTokenSecret, claims);
+  const fileOptions = {
+    maxBytes: config.maxFileBytes,
+    secret: config.replyTokenSecret,
+    base,
+    prefix: config.pathPrefix,
+    chatId,
+    wakeId,
+  };
+  const files = await wakeFiles({ ...fileOptions, message });
   const replyTo = message.reply_to_message
     ? {
         message_id: message.reply_to_message.message_id,
         text: cleanText(messageText(message.reply_to_message), MESSAGE_TEXT_LIMIT),
         from: toPublicUser(senderUser(message.reply_to_message)),
+        files: await wakeFiles({ ...fileOptions, message: message.reply_to_message }),
       }
     : null;
   return {
@@ -112,6 +123,7 @@ export async function buildWakeEvent(options: {
       date: message.date ?? null,
       message_thread_id: threadId,
       media: mediaKinds(message),
+      files,
       reply_to: replyTo,
     },
     short_term: options.shortTerm.map(cleanContextMessage),
@@ -120,6 +132,7 @@ export async function buildWakeEvent(options: {
       expires_at: new Date(expSeconds * 1000).toISOString(),
       wake_id: wakeId,
       send_url: joinUrl(base, config.pathPrefix, "/send"),
+      send_file_url: joinUrl(base, config.pathPrefix, "/send/file"),
       typing_stop_url: joinUrl(base, config.pathPrefix, "/typing/stop"),
       heartbeat_url: joinUrl(base, config.pathPrefix, "/typing/heartbeat"),
       chat_id: chatId,
