@@ -30,6 +30,16 @@ export interface Config {
   wakeOnAnyFrom: ReadonlySet<string>;
   /** How long a one-bot conversation stays the focus. Seconds. */
   focusWindowSeconds: number;
+  /**
+   * Owner burst window in ms: after the first owner message the bridge waits
+   * this long (restarting on each new owner message) so the whole burst is one
+   * wake. 0 turns batching off and every message wakes on its own.
+   */
+  batchWindowMs: number;
+  /** Hard cap on one burst, measured from its first message. Ms. */
+  batchMaxMs: number;
+  /** Most messages kept in one burst; the next one starts a new burst. */
+  batchMaxMessages: number;
   /** Label written on this bot's transcript lines. Empty falls back to the username. */
   botDisplayName: string;
   /**
@@ -238,6 +248,8 @@ export function loadConfig(env: EnvSource): Config {
   const typingMaxMs = readBoundedInt(env, "TYPING_MAX_MS", 1_800_000, 60_000, 7_200_000);
   const typingLeaseMs = Math.min(typingMaxMs, readBoundedInt(env, "TYPING_LEASE_MS", 600_000, 60_000, 3_600_000));
   const progressReaction = parseReaction(readString(env, "PROGRESS_REACTION"), problems);
+  const batchWindowMs = readBoundedInt(env, "BATCH_WINDOW_SECONDS", 4, 0, 15) * 1000;
+  const batchMaxMs = Math.max(batchWindowMs, readBoundedInt(env, "BATCH_MAX_SECONDS", 20, 1, 25) * 1000);
   const wakeNames = parseWakeNames(readString(env, "WAKE_NAMES"), problems, "WAKE_NAMES");
   const wakeAllNames = parseWakeNames(readString(env, "WAKE_ALL_NAMES"), problems, "WAKE_ALL_NAMES");
   const peerWakeNames = parseWakeNames(readString(env, "PEER_WAKE_NAMES"), problems, "PEER_WAKE_NAMES");
@@ -264,6 +276,9 @@ export function loadConfig(env: EnvSource): Config {
     peerBotUsernames,
     wakeOnAnyFrom,
     focusWindowSeconds: readBoundedInt(env, "FOCUS_WINDOW_SECONDS", 600, 0, 7 * 24 * 3600),
+    batchWindowMs,
+    batchMaxMs,
+    batchMaxMessages: readBoundedInt(env, "BATCH_MAX_MESSAGES", 25, 1, 40),
     botDisplayName: cleanLabel(readString(env, "BOT_DISPLAY_NAME")) ?? "",
     sharedTranscript: readBool(env, "SHARED_TRANSCRIPT"),
     replyTokenTtlSeconds: readBoundedInt(env, "REPLY_TOKEN_TTL_SECONDS", 1800, 60, 3600),

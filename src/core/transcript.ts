@@ -1,5 +1,5 @@
 import type { Config } from "./config.js";
-import { CONTEXT_MAX_AGE_SECONDS } from "./store.js";
+import { CONTEXT_MAX_AGE_SECONDS, chatIdFromScope } from "./store.js";
 import { cleanLabel, cleanText } from "./text.js";
 import type { ContextMessage, PublicUser } from "./types.js";
 import { CONTEXT_TEXT_LIMIT } from "./payload.js";
@@ -29,6 +29,8 @@ const MAX_MEMORY_SCOPES = 1000;
 export interface TranscriptEntry extends ContextMessage {
   reply_to_bot_id?: string;
   reply_to_bot_username?: string;
+  /** The line was forwarded from elsewhere. It never counts as the owner steering the conversation. */
+  forwarded?: boolean;
 }
 
 export interface TranscriptRecord {
@@ -49,6 +51,13 @@ export interface Transcript {
    * {@link TRANSCRIPT_LIMIT}.
    */
   push(scopeKey: string, message: TranscriptEntry, limit: number): Promise<TranscriptRecord>;
+  /**
+   * Owner reset: forget every line of this chat up to and including
+   * `floorMessageId`, and ignore anything at or below it from now on (a late
+   * delivery of an older message). `applied` is true for the one call that
+   * moved the floor, so exactly one bridge reacts when three see the command.
+   */
+  reset(scopeKey: string, floorMessageId: number): Promise<{ applied: boolean }>;
 }
 
 export function normalizeTranscriptMessage(value: unknown): TranscriptEntry | null {
@@ -66,6 +75,7 @@ export function normalizeTranscriptMessage(value: unknown): TranscriptEntry | nu
       : null,
     from: normalizeUser(raw.from),
   };
+  if (raw.forwarded === true) entry.forwarded = true;
   if (typeof raw.reply_to_bot_id === "string" && /^[0-9]{1,20}$/.test(raw.reply_to_bot_id)) {
     entry.reply_to_bot_id = raw.reply_to_bot_id;
   }
@@ -140,8 +150,21 @@ export function applyTranscriptPush(
 
 export class MemoryTranscript implements Transcript {
   private readonly scopes = new Map<string, TranscriptEntry[]>();
+  private readonly floors = new Map<string, number>();
+
+  async reset(scopeKey: string, floorMessageId: number): Promise<{ applied: boolean }> {
+    const chatId = chatIdFromScope(scopeKey);
+    const prefix = `chat:${chatId}:thread:`;
+    if ((this.floors.get(chatId) ?? 0) >= floorMessageId) return { applied: false };
+    this.floors.set(chatId, floorMessageId);
+    for (const key of [...this.scopes.keys()]) {
+      if (key.startsWith(prefix)) this.scopes.delete(key);
+    }
+    return { applied: true };
+  }
 
   async push(scopeKey: string, message: TranscriptEntry, limit: number): Promise<TranscriptRecord> {
+    if (message.message_id <= (this.floors.get(chatIdFromScope(scopeKey)) ?? 0)) return { prior: [], preceding: [] };
     const { prior, preceding, next } = applyTranscriptPush(this.scopes.get(scopeKey) ?? [], message, limit);
     this.scopes.delete(scopeKey);
     this.scopes.set(scopeKey, next);

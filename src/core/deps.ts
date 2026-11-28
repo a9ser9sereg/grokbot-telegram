@@ -15,6 +15,7 @@ export interface AppDeps {
   fetchImpl: typeof fetch;
   waitUntil: (promise: Promise<unknown>) => void;
   now: () => number;
+  sleep: (ms: number) => Promise<void>;
   log: Logger;
 }
 
@@ -66,6 +67,7 @@ export function buildDeps(options: BuildDepsOptions): AppDeps {
       promise.catch(() => undefined);
     }),
     now,
+    sleep: options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
     log,
   };
 }

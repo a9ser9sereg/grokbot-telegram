@@ -7,6 +7,7 @@ import {
   senderUser,
 } from "./address.js";
 import type { Config } from "./config.js";
+import { isForwarded } from "./forward.js";
 import { foldName, textHasWakeName } from "./names.js";
 import type { TranscriptEntry } from "./transcript.js";
 import type { AddressHow, PublicUser, TelegramMessage } from "./types.js";
@@ -48,6 +49,13 @@ export function resolveWake(
   config: FocusConfig,
   preceding: readonly TranscriptEntry[] | null,
 ): WakeDecision {
+  if (isForwarded(message) && isAmbientSpeaker(message, config)) {
+    // A forward carries someone else's words. It takes the conversation's current addressee and
+    // never names one, so it cannot wake every bridge by itself.
+    const focus = forwardFocus(message, config, preceding);
+    if (focus === "self") return { addressed: true, how: "ambient", command: null, silence: null };
+    return { addressed: false, how: null, command: null, silence: focus === "other" ? "focus_elsewhere" : "not_addressed" };
+  }
   const explicit = classifyAddress(message, config);
   if (explicit.addressed && explicit.how) {
     return { addressed: true, how: explicit.how, command: explicit.command, silence: null };
@@ -67,6 +75,16 @@ export function resolveWake(
     return { addressed: false, how: null, command: explicit.command, silence: "focus_elsewhere" };
   }
   return { addressed: true, how: "ambient", command: explicit.command, silence: null };
+}
+
+/** Who an owner's forwarded message belongs to: whoever has the conversation, or null. */
+export function forwardFocus(
+  message: TelegramMessage,
+  config: FocusConfig,
+  preceding: readonly TranscriptEntry[] | null,
+): FocusSide | null {
+  if (preceding === null) return null;
+  return conversationFocus(preceding, config, message.date ?? null);
 }
 
 export function conversationFocus(
@@ -98,6 +116,8 @@ function lastOwnerMessage(preceding: readonly TranscriptEntry[], config: FocusCo
   for (let index = preceding.length - 1; index >= 0; index -= 1) {
     const item = preceding[index];
     if (!item?.from || item.from.is_bot) continue;
+    // Forwards never steer: the line before them still sets the focus.
+    if (item.forwarded) continue;
     if (config.wakeOnAnyFrom.has(item.from.id)) return item;
   }
   return null;
