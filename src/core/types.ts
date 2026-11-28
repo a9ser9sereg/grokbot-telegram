@@ -53,6 +53,11 @@ export interface TelegramMessage {
   is_automatic_forward?: boolean;
   sender_chat?: TelegramChat;
   reply_to_message?: TelegramMessage;
+  forward_origin?: unknown;
+  forward_date?: number;
+  forward_from?: TelegramUser;
+  forward_from_chat?: TelegramChat;
+  forward_sender_name?: string;
   migrate_to_chat_id?: number;
   migrate_from_chat_id?: number;
   photo?: unknown[];
@@ -97,6 +102,38 @@ export interface ReplyTo {
   text: string;
   from: PublicUser | null;
   files: WakeFile[];
+}
+
+/** Where a forwarded message came from. Display names only; never an id. */
+export interface ForwardOrigin {
+  type: string;
+  from_name: string | null;
+  from_username: string | null;
+  date: number | null;
+}
+
+/** One message of a burst, as the routine sees it. */
+export interface BatchMessage {
+  message_id: number;
+  date: number | null;
+  text: string;
+  media: string[];
+  files: WakeFile[];
+  forward_origin: ForwardOrigin | null;
+  reply_to_message_id: number | null;
+}
+
+/**
+ * Present when several owner messages were sent in a burst and arrive as one
+ * wake. `message` is the first message that addressed this bot (or the first
+ * one); `messages` holds all of them, oldest first, including that one.
+ */
+export interface WakeBatch {
+  size: number;
+  primary_message_id: number;
+  messages: BatchMessage[];
+  /** Messages left out because the payload size budget ran out. */
+  omitted: number;
 }
 
 export interface WakeFile {
@@ -149,7 +186,11 @@ export interface WakeEvent {
     /** Files on this message. Empty when there are none. Each download_url needs the reply token. */
     files: WakeFile[];
     reply_to: ReplyTo | null;
+    /** Null unless the message was forwarded from somewhere else. */
+    forward_origin: ForwardOrigin | null;
   };
+  /** Only present when the wake carries a burst of several messages. */
+  batch?: WakeBatch;
   short_term: ContextMessage[];
   reply: WakeReply;
 }

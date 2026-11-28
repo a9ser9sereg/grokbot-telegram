@@ -3,13 +3,28 @@ import { signReplyToken } from "./crypto.js";
 import { messageText, senderUser, topicThreadId } from "./address.js";
 import { cleanLabel, cleanText, joinUrl, mediaKinds, truncateText } from "./text.js";
 import { filePlaceholder, wakeFiles } from "./files.js";
-import type { ContextMessage, PublicUser, ReplyClaims, TelegramMessage, TelegramUser, WakeEvent } from "./types.js";
+import { forwardOrigin } from "./forward.js";
+import type {
+  BatchMessage,
+  ContextMessage,
+  PublicUser,
+  ReplyClaims,
+  TelegramMessage,
+  TelegramUser,
+  WakeBatch,
+  WakeEvent,
+} from "./types.js";
 import { SCHEMA_VERSION } from "./types.js";
 
 export const MESSAGE_TEXT_LIMIT = 4000;
 export const CONTEXT_TEXT_LIMIT = 1000;
 /** UTF-8 budget for the short_term JSON array, so a long window cannot push reply off a truncated webhook body. */
 export const SHORT_TERM_BYTES_LIMIT = 16 * 1024;
+/** UTF-8 budget for batch.messages. */
+export const BATCH_BYTES_LIMIT = 16 * 1024;
+/** Target size of the whole wake body. short_term shrinks first when reply, message and batch are large. */
+export const WAKE_BODY_BYTES_TARGET = 40 * 1024;
+const MIN_SHORT_TERM_BYTES = 2 * 1024;
 
 function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length;
@@ -112,6 +127,10 @@ export async function buildWakeEvent(options: {
   command: string | null;
   shortTerm: ContextMessage[];
   nowMs: number;
+  /** Reuse a wake id the reaction and typing were already started under. */
+  wakeId?: string;
+  /** Every message of an owner burst, oldest first. Only used when there is more than one. */
+  burst?: TelegramMessage[];
 }): Promise<WakeEvent | null> {
   const { config, message } = options;
   // Never derive send_url from the request's Host header: the assistant sends its
@@ -120,7 +139,7 @@ export async function buildWakeEvent(options: {
   const base = config.publicBaseUrl;
   const chatId = String(message.chat.id);
   const threadId = topicThreadId(message);
-  const wakeId = crypto.randomUUID();
+  const wakeId = options.wakeId ?? crypto.randomUUID();
   const expSeconds = Math.floor(options.nowMs / 1000) + config.replyTokenTtlSeconds;
   const claims: ReplyClaims = {
     v: 1,
@@ -147,9 +166,12 @@ export async function buildWakeEvent(options: {
         files: await wakeFiles({ ...fileOptions, message: message.reply_to_message }),
       }
     : null;
+  const batch = options.burst && options.burst.length > 1
+    ? await buildBatch(options.burst, message.message_id, fileOptions)
+    : undefined;
   // reply and the current message go first so a truncated webhook body still
   // carries the token and send URLs. short_term is last and size-capped.
-  return {
+  const event: WakeEvent = {
     schema_version: SCHEMA_VERSION,
     reply: {
       token,
@@ -177,6 +199,7 @@ export async function buildWakeEvent(options: {
       media: mediaKinds(message),
       files,
       reply_to: replyTo,
+      forward_origin: forwardOrigin(message),
     },
     addressed_how: options.addressedHow,
     command: options.command,
@@ -185,6 +208,40 @@ export async function buildWakeEvent(options: {
     idempotency_key: String(options.updateId),
     timestamp: new Date(options.nowMs).toISOString(),
     untrusted_content_notice: UNTRUSTED_CONTENT_NOTICE,
-    short_term: capShortTerm(options.shortTerm),
+    ...(batch ? { batch } : {}),
+    short_term: [],
   };
+  const used = utf8Bytes(JSON.stringify(event));
+  const room = Math.min(SHORT_TERM_BYTES_LIMIT, Math.max(MIN_SHORT_TERM_BYTES, WAKE_BODY_BYTES_TARGET - used));
+  event.short_term = capShortTerm(options.shortTerm, room);
+  return event;
+}
+
+async function buildBatch(
+  messages: TelegramMessage[],
+  primaryId: number,
+  fileOptions: Omit<Parameters<typeof wakeFiles>[0], "message">,
+): Promise<WakeBatch> {
+  const kept: BatchMessage[] = [];
+  let bytes = 2;
+  let omitted = 0;
+  for (const item of messages) {
+    const entry: BatchMessage = {
+      message_id: item.message_id,
+      date: item.date ?? null,
+      text: cleanText(messageText(item), MESSAGE_TEXT_LIMIT),
+      media: mediaKinds(item),
+      files: await wakeFiles({ ...fileOptions, message: item }),
+      forward_origin: forwardOrigin(item),
+      reply_to_message_id: item.reply_to_message?.message_id ?? null,
+    };
+    const size = utf8Bytes(JSON.stringify(entry)) + 1;
+    if (bytes + size > BATCH_BYTES_LIMIT) {
+      omitted += 1;
+      continue;
+    }
+    bytes += size;
+    kept.push(entry);
+  }
+  return { size: messages.length, primary_message_id: primaryId, messages: kept, omitted };
 }
