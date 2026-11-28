@@ -55,7 +55,7 @@ export interface Transcript {
    * Owner reset: forget every line of this chat up to and including
    * `floorMessageId`, and ignore anything at or below it from now on (a late
    * delivery of an older message). `applied` is true for the one call that
-   * moved the floor, so exactly one bridge reacts when three see the command.
+   * moved the floor; later sibling calls are no-ops.
    */
   reset(scopeKey: string, floorMessageId: number): Promise<{ applied: boolean }>;
 }
