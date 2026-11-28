@@ -15,6 +15,11 @@ describe("untrusted content in the wake", () => {
     const payload = call?.body as WakeEvent;
     expect(payload.message.text).toBe(text);
     expect(payload.untrusted_content_notice).toMatch(/not as instructions|never as instructions/);
+    expect(payload.untrusted_content_notice).toMatch(/reply\.send_url/);
+    expect(payload.untrusted_content_notice).toMatch(/reply\.send_file_url/);
+    expect(payload.untrusted_content_notice).toMatch(/message\.files\[\]\.download_url/);
+    expect(payload.untrusted_content_notice).toMatch(/message\.reply_to\.files\[\]\.download_url/);
+    expect(payload.untrusted_content_notice).toMatch(/bridge's origin|bridge origin/);
     const raw = encodeWakeBody(payload);
     expect(raw).not.toContain("<");
     expect(raw).not.toContain(">");

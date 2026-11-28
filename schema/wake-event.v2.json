@@ -91,7 +91,7 @@
       "additionalProperties": false,
       "required": ["token", "expires_at", "wake_id", "send_url", "send_file_url", "typing_stop_url", "heartbeat_url", "chat_id", "message_thread_id"],
       "properties": {
-        "token": { "type": "string", "description": "Bearer token for /send, /typing/stop and /typing/heartbeat. Multi-use until final or expiry." },
+        "token": { "type": "string", "description": "Bearer token for /send, /send/file, /file, /typing/stop and /typing/heartbeat. Multi-use until final or expiry." },
         "expires_at": { "type": "string", "format": "date-time" },
         "wake_id": { "type": "string" },
         "send_url": { "type": "string", "description": "POST the reply here. final: true on the last message ends typing and the reaction after Telegram accepts it; earlier messages are silent by default and renew the lease." },
