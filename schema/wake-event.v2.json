@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:grokbot-telegram:wake-event:v2",
   "title": "Grok Bot Telegram wake event",
-  "description": "JSON body this bridge POSTs to a Grok Bot routine webhook. schema_version is 2. Version 2 adds reply.heartbeat_url. A later revision of version 2 adds addressed_how \"name\" and allows short_term to include other bots when the shared transcript is on. Another revision adds message.files, message.reply_to.files and reply.send_file_url.",
+  "description": "JSON body this bridge POSTs to a Grok Bot routine webhook. schema_version is 2. Version 2 adds reply.heartbeat_url. A later revision of version 2 adds addressed_how \"name\" and allows short_term to include other bots when the shared transcript is on. Another revision adds message.files, message.reply_to.files and reply.send_file_url. A later one adds message.forward_origin and the optional batch for owner bursts.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -49,7 +49,7 @@
     "message": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["message_id", "text", "date", "message_thread_id", "media", "files", "reply_to"],
+      "required": ["message_id", "text", "date", "message_thread_id", "media", "files", "reply_to", "forward_origin"],
       "properties": {
         "message_id": { "type": "integer" },
         "text": { "type": "string", "maxLength": 4000, "description": "Untrusted. Control and bidi-override characters removed." },
@@ -66,6 +66,35 @@
             "text": { "type": "string", "maxLength": 4000 },
             "from": { "$ref": "#/$defs/user" },
             "files": { "type": "array", "items": { "$ref": "#/$defs/file" }, "description": "Files on the message being replied to." }
+          }
+        },
+        "forward_origin": { "$ref": "#/$defs/forwardOrigin", "description": "Null unless this message was forwarded from somewhere else." }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "description": "Present only when the owner sent a burst of messages that arrive as this one wake. message is the first of them that addressed this bot (or the first one); batch.messages lists all of them, oldest first, including that one. Forwarded messages carry forward_origin. Answer the whole burst once.",
+      "additionalProperties": false,
+      "required": ["size", "primary_message_id", "messages", "omitted"],
+      "properties": {
+        "size": { "type": "integer", "minimum": 2 },
+        "primary_message_id": { "type": "integer" },
+        "omitted": { "type": "integer", "minimum": 0, "description": "Messages left out of messages because the 16 KiB size budget ran out." },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["message_id", "date", "text", "media", "files", "forward_origin", "reply_to_message_id"],
+            "properties": {
+              "message_id": { "type": "integer" },
+              "date": { "type": ["integer", "null"] },
+              "text": { "type": "string", "maxLength": 4000 },
+              "media": { "type": "array", "items": { "type": "string" } },
+              "files": { "type": "array", "items": { "$ref": "#/$defs/file" } },
+              "forward_origin": { "$ref": "#/$defs/forwardOrigin" },
+              "reply_to_message_id": { "type": ["integer", "null"] }
+            }
           }
         }
       }
@@ -104,6 +133,17 @@
     }
   },
   "$defs": {
+    "forwardOrigin": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["type", "from_name", "from_username", "date"],
+      "properties": {
+        "type": { "type": "string", "description": "user, hidden_user, chat, channel, or the legacy user/chat/hidden_user." },
+        "from_name": { "type": ["string", "null"] },
+        "from_username": { "type": ["string", "null"] },
+        "date": { "type": ["integer", "null"], "description": "When the original was sent." }
+      }
+    },
     "file": {
       "type": "object",
       "additionalProperties": false,

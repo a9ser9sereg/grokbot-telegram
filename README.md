@@ -272,6 +272,24 @@ One Telegram group can hold several of these bridges, each with its own bot and 
 
 With the shared transcript, the bridges also keep a conversation focus. Each one reads the history from before the new message and decides on its own, so they agree. Focus is this bot when the owner's previous line named it, mentioned it, or replied to it, or when that line was ambient and only this bot answered, and that was within `FOCUS_WINDOW_SECONDS` (600 by default). An ambient line then wakes only the focus bot. The other two stay silent: no wake, no 👀, no typing. No focus means every bridge wakes. Naming another bot, @mentioning a username in `PEER_BOT_USERNAMES`, or replying to that bot wakes that bot and the others stay silent. An email such as `user@yandex.ru`, and an @mention of anyone who is not in that list, do not. The @ has to start the text or follow a non-word character. `PEER_WAKE_NAMES` is how a bridge recognizes the other bots' spoken names. A `WAKE_ALL_NAMES` word wakes every bridge and clears focus. After `FOCUS_WINDOW_SECONDS` the next ambient line wakes everyone again.
 
+### Bursts and forwards
+
+An owner often sends one task as several messages: a line of text, then a few forwards and files. Answering each message would spam the group. So the owner's group messages (`WAKE_ON_ANY_FROM`) are batched:
+
+1. The bridge that is going to answer sets 👀 on the **first** message at once.
+2. It then waits `BATCH_WINDOW_SECONDS` (default 4) after the last message. Every new owner message restarts the wait, up to `BATCH_MAX_SECONDS` (default 20) from the first one, and at most `BATCH_MAX_MESSAGES` (default 25) per burst.
+3. It sends **one** wake. `message` is the first message that addressed the bot (or the first one) and `batch.messages` lists all of them in order: text, forwards (with `forward_origin`: type, name, username, date) and files, each with its own `files`.
+
+Who answers is decided from the whole burst, mainly its first typed message: a reply to a bot, a name, or the conversation's focus. A forwarded message never decides the addressee, never moves or resets focus, and never wakes every bridge on its own; it joins the burst's addressee. If forwards come first and nobody has the focus, the burst waits for the first typed message, and if none comes nobody answers. If a later typed message in the burst clearly addresses someone else, the burst ends there and the new message starts the next one. Every bridge decides from the same shared transcript, so while one bot has the burst the other two stay silent for all of it: no wake, no 👀, no typing. With no address and no focus, each bridge sends one wake for the burst. Set `BATCH_WINDOW_SECONDS=0` to turn batching off.
+
+Messages from anyone else, edits, and private chats are not batched. Batching needs a store that survives between webhook calls and is shared by every invocation: on Workers that is the chat's Durable Object. On Vercel, where each call may run on a different instance, set `BATCH_WINDOW_SECONDS=0`.
+
+Each Telegram message wakes a bot at most once: the bridge claims `(chat_id, message_id)` in the chat's Durable Object when a burst fires, so a message that arrives again under a new `update_id`, or an edit of one that already woke the bot, does nothing.
+
+### Reset
+
+The owner can start over with `/new` (also `/new@any_bot`) or a short message that is «начнём с нуля», «новый диалог» or «с чистого листа». The bridges forget the chat's history, focus and any burst still waiting, ignore anything older than the reset message, set 👌 on it (once, from one bridge) and wake nobody. Only `WAKE_ON_ANY_FROM` users can do this.
+
 Without the shared transcript, `WAKE_ON_ANY_FROM` wakes this bridge on every one of those messages. Focus is not applied, because there is no shared history to agree on.
 
 Leave `SHARED_TRANSCRIPT` false and the binding commented out for a single bot. Node and Vercel have no shared binding; the flag does nothing there, and a Node process logs `shared_transcript_ignored`. On Workers, the flag without a `TRANSCRIPT` binding leaves `/healthz` with `ready: false` and `problems` containing `SHARED_TRANSCRIPT`. The bridge still answers from its own context. `WAKE_ON_ANY_FROM` still wakes that bridge on each of those messages.
@@ -323,6 +341,9 @@ Messages sent as a chat (anonymous group admins, or posts as a channel) carry `s
 | `PEER_BOT_USERNAMES` | no | The other bots' usernames, without @. Only these @mentions count as another bot. Empty is off. |
 | `WAKE_ON_ANY_FROM` | no | Comma-separated user ids whose group messages wake bots with no explicit address. Empty is off. |
 | `FOCUS_WINDOW_SECONDS` | no | Default `600`. How long a one-bot conversation stays the focus. Clamped to 0–604800. |
+| `BATCH_WINDOW_SECONDS` | no | Default `4`. Quiet time after the owner's last message before one wake is sent for the whole burst. `0` turns batching off. Clamped to 0–15. |
+| `BATCH_MAX_SECONDS` | no | Default `20`. Longest a burst may keep growing, from its first message. Clamped to 1–25. |
+| `BATCH_MAX_MESSAGES` | no | Default `25`. Most messages in one burst. Clamped to 1–40. |
 | `BOT_DISPLAY_NAME` | no | Name written on this bot's shared-transcript lines. Falls back to `TELEGRAM_BOT_USERNAME`. |
 | `SHARED_TRANSCRIPT` | no | Default `false`. When `true` on Workers with a `TRANSCRIPT` binding, `short_term` comes from the shared transcript. |
 | `OUTBOUND_API_KEY` | no | Key for proactive sends. At least 32 characters. |

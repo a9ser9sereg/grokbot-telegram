@@ -249,6 +249,9 @@ describe("shared transcript across bridges", () => {
         async push() {
           throw new Error(`boom ${phrase}`);
         },
+        async reset() {
+          return { applied: false };
+        },
       },
       fetchImpl: brokenFetch.fetchImpl,
       log: (event) => logs.push(event),
