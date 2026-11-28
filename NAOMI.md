@@ -2,6 +2,8 @@
 
 `@naomichatgpt_bot` подключается к группе «Помощницы» через `tg-bridge-naomi`. Воркер использует отдельный `ChatSession`, общий `SharedTranscript` Хелен и очередь Cloudflare для вызовов OpenAI. При обращении передаются текущая пачка сообщений, недавняя история, цитата и доступные изображения/PDF. Модель отвечает текстом. В конфиге выбрана `gpt-4.1-mini`.
 
+Наоми получает до 20 недавних реплик из общего журнала Telegram. В этой конфигурации у неё нет интеграции с GitHub или Obsidian, и она не ведёт дневные записи в `it-vault`.
+
 ## API-кредиты ChatGPT Pro
 
 1. В **ChatGPT → Settings → Billing** активировать API credits и привязать свою API-организацию. Проверить, что начисление видно в [Billing платформы OpenAI](https://platform.openai.com/settings/organization/billing/overview).
