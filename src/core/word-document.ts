@@ -1,7 +1,7 @@
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
-import { takeQuoted } from "./document-request.js";
+import { takeQuoted, WORD_REQUEST } from "./document-request.js";
 import { cleanText } from "./text.js";
 import type { WakeEvent } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
@@ -10,7 +10,6 @@ import { workspaceChat, workspaceOwner } from "./workspace.js";
 export const WORD_DOCUMENT_COMMAND = "naomi:document:word";
 export const WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-const REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:word[ -](?:документ|файл)|(?:документ|файл)\s+(?:word|docx)|docx)(?=$|[\s,:.?!])/iu;
 const MAX_PARAGRAPHS = 20;
 
 type WordDraft = { title: string; paragraphs: string[] };
@@ -26,7 +25,7 @@ export function wordDocumentRequest(config: Config, text: string, privateChat: b
   const addressed = addressee
     ? addressee === `@${config.telegramBotUsername.toLowerCase()}` || addressee === "наоми" || addressee === "naomi"
     : privateChat;
-  return addressed && REQUEST.test(body);
+  return addressed && WORD_REQUEST.test(body);
 }
 
 function parseWordBrief(brief: string): { draft: WordDraft } | { topic: string } | null {
@@ -121,7 +120,7 @@ export async function answerWordDocument(deps: AppDeps, wake: WakeEvent): Promis
   }
   const request = "Подготовить документ Word.";
   const ask = { reply: "Напиши «подготовь документ Word на тему «…»» или пришли заголовок и готовый текст в кавычках «…».", request, summary: "Попросила уточнить содержание." };
-  const rest = workspaceAddress(text).body.replace(REQUEST, "");
+  const rest = workspaceAddress(text).body.replace(WORD_REQUEST, "");
   // A punctuation-only example and a later sentence do not form a request.
   if (/^\s*[.!?]/u.test(rest)) return ask;
   const brief = rest.replace(/^\s*[:,]?\s*/u, "").trim();

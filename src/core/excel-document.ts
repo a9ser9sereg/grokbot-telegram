@@ -1,14 +1,13 @@
 import { strToU8, zipSync } from "fflate";
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
-import { takeQuoted } from "./document-request.js";
+import { EXCEL_REQUEST, takeQuoted } from "./document-request.js";
 import type { WakeEvent } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
 
 export const EXCEL_DOCUMENT_COMMAND = "naomi:document:excel";
 export const EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-const REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:excel[ -](?:таблицу|файл)|(?:таблицу|файл)\s+(?:excel|xlsx)|xlsx)(?=$|[\s,:.?!])/iu;
 const MAX_ROWS = 60;
 const MAX_COLUMNS = 12;
 const SHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -24,7 +23,7 @@ export function excelDocumentRequest(config: Config, text: string, privateChat: 
   const addressed = addressee
     ? addressee === `@${config.telegramBotUsername.toLowerCase()}` || addressee === "наоми" || addressee === "naomi"
     : privateChat;
-  return addressed && REQUEST.test(body);
+  return addressed && EXCEL_REQUEST.test(body);
 }
 
 function parseRow(line: string): Cell[] | null {
@@ -77,6 +76,7 @@ function parseWorkbook(brief: string): WorkbookData | null {
 }
 
 function xmlText(text: string): string {
+  if (/[\uFFFE\uFFFF\uD800-\uDFFF]/u.test(text)) throw new TypeError("Invalid XML character");
   // Escape literal OOXML token spellings as well as XML syntax.
   return text.replace(/_x[0-9a-f]{4}_/gi, match => "_x005F_" + match.slice(1))
     .replace(/[&<>"']/g, value => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[value]!);
@@ -130,7 +130,7 @@ export function answerExcelDocument(deps: AppDeps, wake: WakeEvent): ExcelExchan
     return { reply: "Таблицу Excel могу подготовить по отдельной просьбе владельца.", request: "", summary: "" };
   }
   const request = "Подготовить таблицу Excel.";
-  const text = workspaceAddress(wake.message.text).body.replace(REQUEST, "").trim();
+  const text = workspaceAddress(wake.message.text).body.replace(EXCEL_REQUEST, "").trim();
   const data = text.length <= 2500 ? parseWorkbook(text) : null;
   if (!data) return {
     reply: "Пришли данные в кавычках «…». Раздели колонки точкой с запятой, а строки переносом. Начни с заголовков.",

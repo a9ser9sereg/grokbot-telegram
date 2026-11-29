@@ -1,3 +1,14 @@
+import { workspaceAddress } from "./workspace-language.js";
+
+export const WORD_REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:word[ -](?:документ|файл)|(?:документ|файл)\s+(?:word|docx)|docx)(?=$|[\s,:.?!])/iu;
+export const EXCEL_REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:excel[ -](?:таблицу|файл)|(?:таблицу|файл)\s+(?:excel|xlsx)|xlsx)(?=$|[\s,:.?!])/iu;
+export function documentRequestLabel(text: string): string | null {
+  const { body } = workspaceAddress(text);
+  if (EXCEL_REQUEST.test(body)) return "Запрос на таблицу Excel";
+  if (WORD_REQUEST.test(body)) return "Запрос на документ Word";
+  return null;
+}
+
 export function takeQuoted(input: string): { content: string; rest: string } | null {
   const open = input[0];
   if (open !== "«" && open !== '"') return null;

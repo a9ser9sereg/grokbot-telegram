@@ -50,10 +50,28 @@ it.each([
   groupUpdate({ text: request, chatId: -501 }),
   groupUpdate({ text: request.replace("».", "», отправку отложи.") }),
   groupUpdate({ text: "Наоми, сделай таблицу Excel с данными «A;B\n1;2;3»." }),
+  groupUpdate({ text: "Наоми, сделай таблицу Excel с данными «A;B\n1;\uFFFE»." }),
   groupUpdate({ text: "Наоми, сделай таблицу Excel с названием «A/B» и данными «A;B\n1;2»." }),
   groupUpdate({ text: 'Наоми, сделай таблицу Excel с данными «A;B\n1;"не закрыто».' }),
 ])("does not send a file for invalid or unauthorized requests", async message => {
   const app = createTestApp({ env });
   await postUpdate(app.deps, app.tasks, message);
   expect(app.calls.some(call => call.url === responses || call.url.endsWith("/sendDocument"))).toBe(false);
+});
+
+it("redacts the original table when the owner quotes the request in a later conversation", async () => {
+  const fetch = createFetchMock(call => {
+    if (call.url === responses) return Response.json({ output: [
+      { type: "message", content: [{ type: "output_text", text: "Вижу запрос таблицы." }] },
+    ] });
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  const update = groupUpdate({ text: "Наоми, какая это была просьба?", replyTo: {
+    message_id: 12, from: { id: 42, first_name: "Owner", is_bot: false }, text: request,
+  } });
+  await postUpdate(app.deps, app.tasks, { ...update, message: { ...update.message, quote: { text: "Сборка; QA" } } });
+  const body = fetch.calls.find(call => call.url === responses)?.body;
+  expect(JSON.stringify(body)).toContain("Запрос на таблицу Excel");
+  expect(JSON.stringify(body)).not.toContain("Сборка; QA");
 });
