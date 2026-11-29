@@ -59,6 +59,10 @@ export function resolveWake(
     return { addressed: false, how: null, command: null, silence: focus === "other" ? "focus_elsewhere" : "not_addressed" };
   }
   const explicit = classifyAddress(message, config);
+  if (explicit.how !== "private" && explicit.how !== "mention" && explicit.how !== "command" &&
+      mentionsOtherBot(messageText(message), config.peerBotUsernames)) {
+    return { addressed: false, how: null, command: explicit.command, silence: "addressed_elsewhere" };
+  }
   if (explicit.addressed && explicit.how) {
     return { addressed: true, how: explicit.how, command: explicit.command, silence: null };
   }
@@ -131,7 +135,6 @@ function lastOwnerMessage(preceding: readonly TranscriptEntry[], config: FocusCo
 
 /** How the owner's earlier line was aimed, recomputed from its text and reply cue. */
 function addressOf(entry: TranscriptEntry, config: FocusConfig): "all" | "self" | "other" | "none" {
-  if (textHasWakeName(entry.text, config.wakeAllNames)) return "all";
   const ownName = textHasWakeName(entry.text, config.wakeNames);
   const peerName = textHasWakeName(entry.text, config.peerWakeNames);
   const names = mentionedUsernames(entry.text);
@@ -140,8 +143,11 @@ function addressOf(entry: TranscriptEntry, config: FocusConfig): "all" | "self" 
   const mentionedOther = names.some((name) => name !== ours && config.peerBotUsernames.has(name));
   const replySelf = replyCueIsSelf(entry, config);
   const replyOther = replyCueIsOther(entry, config);
-  if (ownName || mentionedUs || replySelf) return "self";
-  if (peerName || mentionedOther || replyOther) return "other";
+  if (mentionedUs) return "self";
+  if (mentionedOther) return "other";
+  if (textHasWakeName(entry.text, config.wakeAllNames)) return "all";
+  if (ownName || replySelf) return "self";
+  if (peerName || replyOther) return "other";
   return "none";
 }
 

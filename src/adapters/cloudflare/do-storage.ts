@@ -19,7 +19,7 @@ import {
   type BurstJoin,
   type BurstState,
 } from "../../core/burst.js";
-import { freshContext, normalizeSendRecord, type SendRecord } from "../../core/store.js";
+import { freshContext, normalizeSendRecord, replaceStoredContextVoice, retainContextVoice, type SendRecord } from "../../core/store.js";
 import type { ContextMessage, TypingScope, TypingStart } from "../../core/types.js";
 
 export interface DoStorage {
@@ -41,6 +41,7 @@ interface DoOp {
   op?: string;
   updateId?: number;
   messageId?: number;
+  fileId?: string;
   now?: number;
   ttlMs?: number;
   bucketKey?: string;
@@ -48,6 +49,7 @@ interface DoOp {
   max?: number;
   scopeKey?: string;
   message?: ContextMessage;
+  text?: string;
   limit?: number;
   scope?: TypingScope | null;
   start?: TypingStart;
@@ -81,8 +83,12 @@ export async function handleDoFetch(
       return Response.json(await claimMessage(storage, body));
     case "rate":
       return Response.json(await rate(storage, body));
+    case "context.floor":
+      return Response.json({ floor: (await storage.get<number>("context-floor")) ?? 0 });
     case "context":
       return Response.json(await context(storage, body));
+    case "context.voice":
+      return Response.json(await contextVoice(storage, body));
     case "typing.get":
       return Response.json(await typingGet(storage, body));
     case "typing.set":
@@ -97,6 +103,11 @@ export async function handleDoFetch(
       return Response.json(await wakeClose(storage, body));
     case "wake.closed":
       return Response.json(await wakeClosed(storage, body));
+    case "send.read": {
+      const existing = await storage.get<StoredSend>(`send:${body.sendKey}`);
+      const record = existing && existing.until > (body.now ?? Date.now()) ? existing.record : null;
+      return Response.json({ record });
+    }
     case "send.claim":
       return Response.json(await sendClaim(storage, body));
     case "send.finish":
@@ -258,12 +269,25 @@ async function rate(storage: DoStorage, body: DoOp): Promise<{ allowed: boolean;
 async function context(storage: DoStorage, body: DoOp): Promise<{ prior: ContextMessage[] }> {
   const key = `ctx:${body.scopeKey ?? ""}`;
   const limit = body.limit ?? 10;
-  const previous = (await storage.get<ContextMessage[]>(key)) ?? [];
+  const floor = (await storage.get<number>("context-floor")) ?? 0;
+  if (body.message && (body.message.in_reply_to_message_id ?? body.message.message_id) <= floor) return { prior: [] };
+  const previous = ((await storage.get<ContextMessage[]>(key)) ?? [])
+    .filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor);
   const prior = body.message ? freshContext(previous, body.message, limit) : previous.slice(-limit);
   if (body.message) {
-    await storage.put(key, [...prior, body.message].slice(-limit));
+    await storage.put(key, [...prior, retainContextVoice(previous, body.message)].slice(-limit));
   }
   return { prior };
+}
+
+async function contextVoice(storage: DoStorage, body: DoOp): Promise<{ ok: true }> {
+  if (!body.scopeKey || typeof body.messageId !== "number" || !body.fileId || typeof body.text !== "string") return { ok: true };
+  const key = `ctx:${body.scopeKey}`;
+  const previous = (await storage.get<ContextMessage[]>(key)) ?? [];
+  const floor = (await storage.get<number>("context-floor")) ?? 0;
+  const next = replaceStoredContextVoice(previous, body.messageId, body.fileId, body.text, floor);
+  if (next) await storage.put(key, next);
+  return { ok: true };
 }
 
 /**
@@ -325,9 +349,19 @@ async function chatReset(storage: DoStorage, body: DoOp): Promise<{ cancelledWak
   const chatId = body.chatId;
   const cancelledWakeIds: string[] = [];
   if (!chatId) return { cancelledWakeIds };
+  if (body.messageId !== undefined) {
+    if (body.messageId <= ((await storage.get<number>("context-floor")) ?? 0)) return { cancelledWakeIds };
+    await storage.put("context-floor", body.messageId);
+  }
   const scopePrefix = `chat:${chatId}:thread:`;
-  for (const key of (await storage.list<unknown>({ prefix: `ctx:${scopePrefix}`, limit: 1000 })).keys()) {
-    await storage.delete(key);
+  const floor = body.messageId;
+  const contexts = await storage.list<ContextMessage[]>({ prefix: `ctx:${scopePrefix}`, limit: 1000 });
+  for (const [key, before] of contexts) {
+    const after = floor === undefined ? [] : before.filter(item =>
+      (item.in_reply_to_message_id ?? item.message_id) > floor);
+    if (after.length === before.length) continue;
+    if (after.length) await storage.put(key, after);
+    else await storage.delete(key);
   }
   const open = await storage.list<BurstState>({ prefix: `bo:${scopePrefix}`, limit: 1000 });
   for (const [key, state] of open) {

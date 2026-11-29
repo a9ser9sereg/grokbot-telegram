@@ -509,3 +509,23 @@ describe("ambient schema", () => {
     expect(schema.properties.addressed_how.enum).toContain("ambient");
   });
 });
+
+it("gives a direct peer mention priority over an incidental group word", async () => {
+  const bots = cast(new MemoryTranscript());
+  const text = "@Embergrog_bot, пришли все варианты";
+  await deliver([bots.helen, bots.ember, bots.liana], ownerUpdate(text, 1, T0, { text }));
+  expect(hows(bots.helen)).toEqual([]);
+  expect(hows(bots.ember)).toEqual(["mention"]);
+  expect(hows(bots.liana)).toEqual([]);
+});
+
+it("routes a direct mention to its recipient even when the message replies to another bot", async () => {
+  const bots = cast(new MemoryTranscript());
+  const text = "@Embergrog_bot, ответь на вопрос";
+  await deliver([bots.helen, bots.ember, bots.liana], ownerUpdate(text, 1, T0, {
+    text, replyTo: { message_id: 90, text: "черновик", chat: { id: -500, type: "supergroup" }, from: { id: 1000, username: "Helengrog_bot", is_bot: true } },
+  }));
+  expect(hows(bots.helen)).toEqual([]);
+  expect(hows(bots.ember)).toEqual(["mention"]);
+  expect(hows(bots.liana)).toEqual([]);
+});

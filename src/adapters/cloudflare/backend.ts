@@ -66,6 +66,23 @@ export function createDurableBackend(namespace: DoNamespace): { store: Store; ty
       });
       return Array.isArray(result.prior) ? (result.prior as ContextMessage[]) : [];
     },
+    async replaceContextVoice(scope, messageId, fileId, text) {
+      await call(namespace, chatObjectName(chatIdFromScope(scope)), {
+        op: "context.voice", scopeKey: scope, messageId, fileId, text,
+      });
+    },
+    async readContext(scope) {
+      const result = await call(namespace, chatObjectName(chatIdFromScope(scope)), {
+        op: "context",
+        scopeKey: scope,
+        limit: 20,
+      });
+      return Array.isArray(result.prior) ? result.prior as ContextMessage[] : [];
+    },
+    async contextFloor(chatId) {
+      const result = await call(namespace, chatObjectName(chatId), { op: "context.floor" });
+      return typeof result.floor === "number" ? result.floor : 0;
+    },
     async getTyping(scope) {
       const result = await call(namespace, chatObjectName(chatIdFromScope(scope)), {
         op: "typing.get",
@@ -91,6 +108,10 @@ export function createDurableBackend(namespace: DoNamespace): { store: Store; ty
       const result = await call(namespace, "dedupe", { op: "send.claim", sendKey: key, now, ttlMs });
       if (result.claimed === true) return null;
       return normalizeSendRecord(result.record) ?? { state: "pending", message_ids: [] };
+    },
+    async readSend(key, now) {
+      const result = await call(namespace, "dedupe", { op: "send.read", sendKey: key, now });
+      return normalizeSendRecord(result.record);
     },
     async finishSend(key, record, now, ttlMs) {
       await call(namespace, "dedupe", { op: "send.finish", sendKey: key, record, now, ttlMs });
@@ -120,8 +141,8 @@ export function createDurableBackend(namespace: DoNamespace): { store: Store; ty
       const claim = result.claim as BurstClaim | undefined;
       return claim && typeof claim === "object" && "kind" in claim ? claim : { kind: "gone" };
     },
-    async resetChat(chatId) {
-      const result = await call(namespace, chatObjectName(chatId), { op: "chat.reset", chatId });
+    async resetChat(chatId, messageId) {
+      const result = await call(namespace, chatObjectName(chatId), { op: "chat.reset", chatId, messageId });
       return {
         cancelledWakeIds: Array.isArray(result.cancelledWakeIds)
           ? result.cancelledWakeIds.filter((id): id is string => typeof id === "string")

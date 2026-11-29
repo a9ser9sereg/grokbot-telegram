@@ -53,6 +53,7 @@ export interface TelegramMessage {
   is_automatic_forward?: boolean;
   sender_chat?: TelegramChat;
   reply_to_message?: TelegramMessage;
+  quote?: { text?: string };
   forward_origin?: unknown;
   forward_date?: number;
   forward_from?: TelegramUser;
@@ -107,6 +108,8 @@ export interface ContextMessage {
   date: number | null;
   message_thread_id: number | null;
   from: PublicUser | null;
+  in_reply_to_message_id?: number;
+  voice_text?: string;
   /**
    * Inbound file refs kept in the transcript so a later wake can sign
    * download URLs. Never copied into short_term as-is (file_id stays internal).
@@ -139,6 +142,9 @@ export interface BatchMessage {
   files: WakeFile[];
   forward_origin: ForwardOrigin | null;
   reply_to_message_id: number | null;
+  quoted_text?: string;
+  /** Internal Naomi queue metadata for matching a retained transcription. */
+  quoted_voice_file_id?: string;
   media_group_id?: string | null;
 }
 
@@ -276,6 +282,7 @@ export interface ReplyClaims {
   thread_id: number | null;
   wake_id: string;
   exp: number;
+  origin_message_id?: number;
 }
 
 export type AddressHow = WakeEvent["addressed_how"];

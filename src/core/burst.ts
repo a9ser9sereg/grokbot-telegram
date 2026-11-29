@@ -177,11 +177,15 @@ export function trimMessage(message: TelegramMessage, parent?: TelegramMessage):
   for (const key of MEDIA_KEYS) if (message[key]) out[key] = slim(message[key]);
   for (const key of ["contact", "location", "poll"] as const) if (message[key]) out[key] = {};
   if (!nested && message.reply_to_message) out.reply_to_message = trimMessage(message.reply_to_message, message);
+  if (!nested && typeof message.quote?.text === "string") {
+    out.quote = { text: truncateText(message.quote.text, 1000) };
+  }
   return out;
 }
 
 function textChars(message: TelegramMessage): number {
   return (message.text?.length ?? 0) + (message.caption?.length ?? 0) +
+    (message.quote?.text?.length ?? 0) +
     (message.reply_to_message ? textChars(message.reply_to_message) : 0);
 }
 
@@ -193,6 +197,7 @@ function withinBudget(items: readonly BurstItem[], item: BurstItem): BurstItem {
   const message = { ...item.message };
   if (message.text !== undefined) message.text = truncateText(message.text, remaining);
   if (message.caption !== undefined) message.caption = truncateText(message.caption, remaining);
+  if (message.quote?.text) message.quote = { text: truncateText(message.quote.text, remaining) };
   if (message.reply_to_message) {
     const reply = { ...message.reply_to_message };
     delete reply.text;

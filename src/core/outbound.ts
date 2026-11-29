@@ -60,6 +60,7 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
     final,
     requestedWakeId,
     idempotencyKey,
+    replyTo,
     disableNotification: typeof body.disable_notification === "boolean" ? body.disable_notification : null,
     items: parts.map((part, index) => ({
       transcript: part,
@@ -193,6 +194,7 @@ export async function handleSendFile(request: Request, deps: AppDeps): Promise<R
     final,
     requestedWakeId,
     idempotencyKey,
+    replyTo,
     disableNotification: typeof disable === "boolean" ? disable : null,
     items: [{
       transcript: cleanCaption ? `[file: ${filename}] ${cleanCaption}` : `[file: ${filename}]`,
@@ -278,12 +280,13 @@ interface SendItem {
 }
 
 interface SendPlan {
-  auth: { wakeId: string | null; expiresAtMs: number; closed: boolean };
+  auth: { wakeId: string | null; originMessageId?: number; expiresAtMs: number; closed: boolean };
   chatId: string;
   threadId: number | "invalid" | null;
   final: boolean;
   requestedWakeId: string | null;
   idempotencyKey: string | null;
+  replyTo: number | null;
   disableNotification: boolean | null;
   items: SendItem[];
 }
@@ -295,6 +298,7 @@ interface SendPlan {
 async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   const { auth, chatId, threadId, final, requestedWakeId, idempotencyKey, items } = plan;
   const transcriptLines = items.map((item) => item.transcript);
+  const origin = auth.originMessageId ?? plan.replyTo;
 
   // One final per wake, and at most one delivery per idempotency_key. Held for the token's life.
   const sendKey = auth.wakeId
@@ -316,6 +320,17 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   const scope = scopeKey(chatId, typeof threadId === "number" ? threadId : null);
   const messageIds: number[] = [];
   for (const item of items) {
+    if (auth.wakeId && origin !== null && origin <= await deps.store.contextFloor(chatId)) {
+      if (sendKey) {
+        if (messageIds.length > 0) {
+          await deps.store.finishSend(sendKey, { state: "ambiguous", message_ids: messageIds }, deps.now(), sendTtlMs);
+        } else {
+          await deps.store.releaseSend(sendKey);
+        }
+      }
+      await deps.typing.stop(scope, auth.wakeId).catch(() => undefined);
+      return json(409, { ok: false, error: "wake_closed" });
+    }
     const sent = await item.send(silent);
     if (!sent.ok) {
       const ambiguous = sent.ambiguous === true;
@@ -339,7 +354,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
       }
       // Typing stays on: the answer did not get through. Anything that did clear typing on the clients.
       if (messageIds.length > 0) {
-        await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds);
+        await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds, origin);
         await afterMessage(deps, scope, auth.wakeId);
       }
       return json(502, {
@@ -358,7 +373,8 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   // Recorded before anything else, so a repeat is answered with already_sent even if finishing up fails.
   if (sendKey) {
     try {
-      await deps.store.finishSend(sendKey, { state: "sent", message_ids: messageIds }, deps.now(), sendTtlMs);
+      const sentAt = deps.now();
+      await deps.store.finishSend(sendKey, { state: "sent", message_ids: messageIds, sent_at: sentAt }, sentAt, sendTtlMs);
     } catch (err) {
       // The claim stays pending, so a repeat is refused rather than resent.
       deps.log({ event: "send_record_failed", chat_id: chatId, error: err instanceof Error ? err.name : "error" });
@@ -387,7 +403,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
     await afterMessage(deps, scope, auth.wakeId);
   }
 
-  await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds);
+  await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds, origin);
   deps.log({ event: "send", chat_id: chatId, parts: items.length, final, silent, wake_id: auth.wakeId });
   return json(200, { ok: true, message_ids: messageIds });
 }
@@ -403,8 +419,18 @@ async function recordTranscript(
   threadId: number | "invalid" | null,
   parts: readonly string[],
   messageIds: readonly number[],
+  origin: number | null,
 ): Promise<void> {
-  if (!deps.config.sharedTranscript || !deps.transcript || messageIds.length === 0) return;
+  const shared = deps.config.sharedTranscript ? deps.transcript : null;
+  if (origin !== null) {
+    try {
+      if (origin <= await deps.store.contextFloor(chatId)) return;
+    } catch {
+      deps.log({ event: "local_transcript_failed", chat_id: chatId });
+      return;
+    }
+  }
+  if ((!shared && !deps.config.openaiModel) || messageIds.length === 0) return;
   const thread = typeof threadId === "number" ? threadId : null;
   const date = Math.floor(deps.now() / 1000);
   for (let index = 0; index < messageIds.length; index += 1) {
@@ -419,15 +445,24 @@ async function recordTranscript(
       date,
     });
     if (!entry) continue;
+    if (origin !== null) entry.in_reply_to_message_id = origin;
     try {
-      await deps.transcript.push(scope, entry, TRANSCRIPT_LIMIT);
+      if (deps.config.openaiModel) {
+        await deps.store.pushContext(scope, entry, deps.config.contextLimit);
+      }
+    } catch {
+      deps.log({ event: "local_transcript_failed", chat_id: chatId });
+    }
+    try {
+      if (shared && (origin === null || origin > await deps.store.contextFloor(chatId))) {
+        await shared.push(scope, entry, TRANSCRIPT_LIMIT);
+      }
     } catch (err) {
       deps.log({
         event: "transcript_failed",
         chat_id: chatId,
         error: err instanceof Error ? err.name : "error",
       });
-      return;
     }
   }
 }
@@ -539,7 +574,7 @@ async function authorize(
   threadId: number | null,
   options: { allowClosed?: boolean } = {},
 ): Promise<
-  | { ok: true; wakeId: string | null; expiresAtMs: number; closed: boolean }
+  | { ok: true; wakeId: string | null; originMessageId?: number; expiresAtMs: number; closed: boolean }
   | { ok: false; response: Response }
 > {
   if (credential.kind === "token") {
@@ -552,7 +587,8 @@ async function authorize(
     if (closed && !options.allowClosed) {
       return { ok: false, response: json(401, { ok: false, error: "wake_closed" }) };
     }
-    return { ok: true, wakeId: claims.wake_id, expiresAtMs: claims.exp * 1000, closed };
+    return { ok: true, wakeId: claims.wake_id, originMessageId: claims.origin_message_id,
+      expiresAtMs: claims.exp * 1000, closed };
   }
 
   if (!isOutboundChatAllowed(chatId, deps.config)) {

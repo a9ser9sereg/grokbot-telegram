@@ -113,6 +113,9 @@ export function normalizeTranscriptMessage(value: unknown): TranscriptEntry | nu
       : null,
     from: normalizeUser(raw.from),
   };
+  if (typeof raw.in_reply_to_message_id === "number" && Number.isSafeInteger(raw.in_reply_to_message_id)) {
+    entry.in_reply_to_message_id = raw.in_reply_to_message_id;
+  }
   if (raw.forwarded === true) entry.forwarded = true;
   if (typeof raw.reply_to_bot_id === "string" && /^[0-9]{1,20}$/.test(raw.reply_to_bot_id)) {
     entry.reply_to_bot_id = raw.reply_to_bot_id;
@@ -200,14 +203,19 @@ export class MemoryTranscript implements Transcript {
     const prefix = `chat:${chatId}:thread:`;
     if ((this.floors.get(chatId) ?? 0) >= floorMessageId) return { applied: false };
     this.floors.set(chatId, floorMessageId);
-    for (const key of [...this.scopes.keys()]) {
-      if (key.startsWith(prefix)) this.scopes.delete(key);
+    for (const [key, before] of this.scopes) {
+      if (!key.startsWith(prefix)) continue;
+      const after = before.filter(item => (item.in_reply_to_message_id ?? item.message_id) > floorMessageId);
+      if (after.length) this.scopes.set(key, after);
+      else this.scopes.delete(key);
     }
     return { applied: true };
   }
 
   async push(scopeKey: string, message: TranscriptEntry, limit: number): Promise<TranscriptRecord> {
-    if (message.message_id <= (this.floors.get(chatIdFromScope(scopeKey)) ?? 0)) return { prior: [], preceding: [] };
+    if ((message.in_reply_to_message_id ?? message.message_id) <= (this.floors.get(chatIdFromScope(scopeKey)) ?? 0)) {
+      return { prior: [], preceding: [] };
+    }
     const { prior, preceding, next } = applyTranscriptPush(this.scopes.get(scopeKey) ?? [], message, limit);
     this.scopes.delete(scopeKey);
     this.scopes.set(scopeKey, next);

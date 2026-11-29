@@ -3,6 +3,7 @@ import { loadConfig, type Config } from "./config.js";
 import { MemoryStore, type Store } from "./store.js";
 import type { Transcript } from "./transcript.js";
 import { createStoreTyping, telegramEffects, type TypingController } from "./typing.js";
+import type { JournalEntry } from "./journal.js";
 import type { WakeEvent } from "./types.js";
 import { createTelegramClient, type TelegramClient } from "./telegram.js";
 
@@ -15,6 +16,7 @@ export interface AppDeps {
   telegram: TelegramClient;
   fetchImpl: typeof fetch;
   enqueueOpenAI?: (wake: WakeEvent) => Promise<void>;
+  enqueueJournal?: (entry: JournalEntry) => Promise<void>;
   waitUntil: (promise: Promise<unknown>) => void;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
@@ -29,6 +31,7 @@ export interface BuildDepsOptions {
   typingMode?: "interval" | "once";
   fetchImpl?: typeof fetch;
   enqueueOpenAI?: (wake: WakeEvent) => Promise<void>;
+  enqueueJournal?: (entry: JournalEntry) => Promise<void>;
   waitUntil?: (promise: Promise<unknown>) => void;
   now?: () => number;
   log?: Logger;
@@ -45,6 +48,7 @@ export function buildDeps(options: BuildDepsOptions): AppDeps {
     config.telegramWebhookSecret,
     config.grokWebhookSenderKey,
     config.openaiApiKey,
+    config.vaultToken,
     config.replyTokenSecret,
     config.outboundApiKey ?? "",
   ]));
@@ -68,6 +72,7 @@ export function buildDeps(options: BuildDepsOptions): AppDeps {
     telegram,
     fetchImpl,
     enqueueOpenAI: options.enqueueOpenAI,
+    enqueueJournal: options.enqueueJournal,
     waitUntil: options.waitUntil ?? ((promise) => {
       promise.catch(() => undefined);
     }),

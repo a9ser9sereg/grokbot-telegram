@@ -153,6 +153,9 @@ export function fitWakeBody(event: WakeEvent, limit = WAKE_BODY_BYTES_LIMIT): Wa
     }
     for (const item of event.batch?.messages ?? []) {
       slots.push({ get: () => item.text, set: (value) => { item.text = value; } });
+      if (item.quoted_text) {
+        slots.push({ get: () => item.quoted_text ?? "", set: (value) => { item.quoted_text = value; } });
+      }
     }
     for (const item of event.recent_media?.messages ?? []) {
       slots.push({ get: () => item.text, set: (value) => { item.text = value; } });
@@ -229,6 +232,8 @@ export async function buildWakeEvent(options: {
     thread_id: threadId,
     wake_id: wakeId,
     exp: expSeconds,
+    ...(Number.isSafeInteger(message.message_id) && message.message_id > 0
+      ? { origin_message_id: message.message_id } : {}),
   };
   const token = await signReplyToken(config.replyTokenSecret, claims);
   const fileOptions = {
@@ -243,13 +248,17 @@ export async function buildWakeEvent(options: {
   const replyTo = message.reply_to_message
     ? {
         message_id: message.reply_to_message.message_id,
-        text: cleanText(messageText(message.reply_to_message), MESSAGE_TEXT_LIMIT),
+        text: cleanText(
+          config.openaiModel && typeof message.quote?.text === "string"
+            ? message.quote.text : messageText(message.reply_to_message),
+          MESSAGE_TEXT_LIMIT,
+        ),
         from: toPublicUser(senderUser(message.reply_to_message)),
         files: await wakeFiles({ ...fileOptions, message: message.reply_to_message }),
       }
     : null;
   const batch = options.burst && options.burst.length > 1
-    ? await buildBatch(options.burst, message.message_id, fileOptions)
+    ? await buildBatch(options.burst, message.message_id, fileOptions, Boolean(config.openaiModel))
     : undefined;
   const takenIds = new Set<number>([
     message.message_id,
@@ -307,7 +316,13 @@ export async function buildWakeEvent(options: {
     untrusted_content_notice: UNTRUSTED_CONTENT_NOTICE,
     short_term: [],
   };
+  // The smaller envelope is the Grok webhook's limit. Naomi's queue can
+  // afford a separate history budget so a batch cannot consume it all.
   fitWakeBody(event, WAKE_BODY_BYTES_LIMIT);
+  if (config.openaiModel) {
+    event.short_term = capShortTerm(options.shortTerm, WAKE_BODY_BYTES_LIMIT);
+    return event;
+  }
   const used = wakeBodyBytes(event);
   const room = Math.max(0, WAKE_BODY_BYTES_LIMIT - used + utf8Bytes("[]"));
   event.short_term = capShortTerm(options.shortTerm, room);
@@ -358,6 +373,7 @@ async function buildBatch(
   messages: TelegramMessage[],
   primaryId: number,
   fileOptions: Omit<Parameters<typeof wakeFiles>[0], "message">,
+  includeQuotes: boolean,
 ): Promise<WakeBatch> {
   const kept: BatchMessage[] = [];
   for (const item of messages) {
@@ -369,6 +385,14 @@ async function buildBatch(
       files: await wakeFiles({ ...fileOptions, message: item }),
       forward_origin: forwardOrigin(item),
       reply_to_message_id: item.reply_to_message?.message_id ?? null,
+      ...(includeQuotes && item.reply_to_message && item.message_id !== primaryId
+        ? {
+          quoted_text: cleanText(typeof item.quote?.text === "string" ? item.quote.text : messageText(item.reply_to_message),
+            CONTEXT_TEXT_LIMIT),
+          quoted_voice_file_id: storedFiles(item.reply_to_message, Number.MAX_SAFE_INTEGER)
+            .find(file => file.kind === "voice")?.file_id,
+        }
+        : {}),
       ...(storedMediaGroupId(item) ? { media_group_id: storedMediaGroupId(item) } : {}),
     });
   }
