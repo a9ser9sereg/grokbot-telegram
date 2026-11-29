@@ -1,6 +1,7 @@
 import { strFromU8, unzipSync } from "fflate";
 import { expect, it } from "vitest";
 import { EXCEL_MIME } from "../src/core/excel-document.js";
+import { MemoryTranscript } from "../src/core/transcript.js";
 import { scopeKey } from "../src/core/store.js";
 import { createFetchMock, createTestApp, defaultResponse, groupUpdate, postUpdate, testEnv } from "./helpers.js";
 
@@ -74,4 +75,20 @@ it("redacts the original table when the owner quotes the request in a later conv
   const body = fetch.calls.find(call => call.url === responses)?.body;
   expect(JSON.stringify(body)).toContain("Запрос на таблицу Excel");
   expect(JSON.stringify(body)).not.toContain("Сборка; QA");
+});
+
+it("does not store a document request on a bridge for another assistant, and filters earlier shared source", async () => {
+  const transcript = new MemoryTranscript();
+  const app = createTestApp({
+    env: testEnv({ TELEGRAM_BOT_USERNAME: "helen_bot", WAKE_NAMES: "Хелен", SHARED_TRANSCRIPT: "true" }),
+    transcript,
+  });
+  const scope = scopeKey("-500", null);
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: request, updateId: 1 }));
+  expect(await app.deps.store.readContext(scope)).toEqual([]);
+  await transcript.push(scope, { message_id: 31, message_thread_id: null, date: 1700000000, text: request, from: null }, 20);
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Хелен, помоги.", updateId: 3 }));
+  const wake = app.calls.find(call => call.url.startsWith("https://grok.example/hook"));
+  expect(wake).toBeDefined();
+  expect(JSON.stringify(wake?.body)).not.toContain("Сборка; QA");
 });

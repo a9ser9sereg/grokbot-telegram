@@ -20,3 +20,8 @@ export function takeQuoted(input: string): { content: string; rest: string } | n
   }
   return null;
 }
+
+export function validDocumentXmlText(text: string): boolean {
+  // eslint-disable-next-line no-control-regex -- XML 1.0 permits only TAB, LF and CR below space.
+  return !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF\uD800-\uDFFF]/u.test(text);
+}

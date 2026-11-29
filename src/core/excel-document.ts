@@ -1,7 +1,7 @@
 import { strToU8, zipSync } from "fflate";
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
-import { EXCEL_REQUEST, takeQuoted } from "./document-request.js";
+import { EXCEL_REQUEST, takeQuoted, validDocumentXmlText } from "./document-request.js";
 import type { WakeEvent } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
@@ -76,7 +76,7 @@ function parseWorkbook(brief: string): WorkbookData | null {
 }
 
 function xmlText(text: string): string {
-  if (/[\uFFFE\uFFFF\uD800-\uDFFF]/u.test(text)) throw new TypeError("Invalid XML character");
+  if (!validDocumentXmlText(text)) throw new TypeError("Invalid XML character");
   // Escape literal OOXML token spellings as well as XML syntax.
   return text.replace(/_x[0-9a-f]{4}_/gi, match => "_x005F_" + match.slice(1))
     .replace(/[&<>"']/g, value => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[value]!);

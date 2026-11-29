@@ -1,7 +1,7 @@
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
-import { takeQuoted, WORD_REQUEST } from "./document-request.js";
+import { takeQuoted, validDocumentXmlText, WORD_REQUEST } from "./document-request.js";
 import { cleanText } from "./text.js";
 import type { WakeEvent } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
@@ -58,6 +58,7 @@ function validDraft(value: unknown): value is WordDraft {
 }
 
 export async function buildWordDocument(draft: WordDraft): Promise<ArrayBuffer> {
+  if (![draft.title, ...draft.paragraphs].every(validDocumentXmlText)) throw new TypeError("Invalid XML character");
   const document = new Document({
     title: draft.title,
     creator: "Naomi",

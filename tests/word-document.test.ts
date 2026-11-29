@@ -58,6 +58,7 @@ it.each([
   groupUpdate({ text: request, edited: true }),
   groupUpdate({ text: request, entities: [{ type: "blockquote", offset: 0, length: request.length }] }),
   groupUpdate({ text: request, chatId: -501 }),
+  groupUpdate({ text: request.replace("Проверка Наоми", "Проверка \uFFFF") }),
   groupUpdate({ text: "Наоми, создай Word-документ? Это пример." }),
   groupUpdate({ text: "Наоми, сделай Word-документ с планом встречи, но не создавай и не отправляй файл." }),
   groupUpdate({ text: "Наоми, сделай Word-документ с планом встречи только после моего подтверждения." }),
