@@ -9,6 +9,7 @@ import { runInBackground, type AppDeps } from "./deps.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
 import { WEB_SEARCH_COMMAND, webSearchRequest } from "./web-search.js";
+import { WORD_DOCUMENT_COMMAND, wordDocumentRequest } from "./word-document.js";
 import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner, workspaceQuoted } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
 import { json, readLimitedBody } from "./http.js";
@@ -121,6 +122,7 @@ async function handleClaimedUpdate(
   const privateChat = message.chat.type === "private";
   const ownText = message.text ?? "";
   const directCommand = webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
+    : wordDocumentRequest(deps.config, ownText, privateChat) ? WORD_DOCUMENT_COMMAND
     : workspaceCommand(deps.config, ownText, privateChat) ? WORKSPACE_GITHUB_COMMAND : null;
   const workCommand = directCommand !== null;
   if ((!workCommand && reservedWorkspaceText(messageText(message))) ||
@@ -155,7 +157,7 @@ async function handleClaimedUpdate(
   }
   if (workCommand && (edited || isForwarded(message) || message.via_bot ||
       message.is_from_offline || workspaceQuoted(message) ||
-      (directCommand === WEB_SEARCH_COMMAND && message.entities?.some(entity => entity.type === "code")) ||
+      (directCommand !== WORKSPACE_GITHUB_COMMAND && message.entities?.some(entity => entity.type === "code")) ||
       message.text !== cleanText(message.text!))) {
     return json(200, { ok: true });
   }
