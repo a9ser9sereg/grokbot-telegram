@@ -120,8 +120,8 @@ async function handleClaimedUpdate(
 
   const privateChat = message.chat.type === "private";
   const ownText = message.text ?? "";
-  const directCommand = workspaceCommand(deps.config, ownText, privateChat) ? WORKSPACE_GITHUB_COMMAND
-    : webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND : null;
+  const directCommand = webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
+    : workspaceCommand(deps.config, ownText, privateChat) ? WORKSPACE_GITHUB_COMMAND : null;
   const workCommand = directCommand !== null;
   if ((!workCommand && reservedWorkspaceText(messageText(message))) ||
       (isForwarded(message) && workspaceHistoryText(messageText(message)))) return json(200, { ok: true });

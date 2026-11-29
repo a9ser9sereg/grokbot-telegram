@@ -3,7 +3,8 @@ import { createFetchMock, createTestApp, defaultResponse, groupUpdate, postUpdat
 
 const request = "Наоми, найди в интернете, когда появился первый RFC.";
 const env = testEnv({ OPENAI_MODEL: "gpt-4.1-mini", OPENAI_API_KEY: "test-openai-key",
-  OPENAI_WEB_SEARCH: "true", WAKE_ON_ANY_FROM: "42", BATCH_WINDOW_SECONDS: "0" });
+  OPENAI_WEB_SEARCH: "true", WAKE_ON_ANY_FROM: "42", BATCH_WINDOW_SECONDS: "0", WORKSPACE_GITHUB_OWNER: "example",
+  GROK_WEBHOOK_SENDER_KEY: "synthetic-grok-sender-key-1234" });
 const responses = "https://api.openai.com/v1/responses";
 
 it("sends only the owner's explicit question to web search and delivers validated clickable sources", async () => {
@@ -15,7 +16,7 @@ it("sends only the owner's explicit question to web search and delivers validate
     expect(JSON.stringify(call.body)).not.toContain("private quoted text");
     return Response.json({ output: [
       { type: "web_search_call", status: "completed" },
-      { type: "message", content: [{ type: "output_text", text: preview, annotations: [
+      { type: "message", content: [{ type: "output_text", text: preview + " https://example.org/unverified", annotations: [
         { type: "url_citation", url: "https://www.rfc-editor.org/rfc/rfc1", end_index: preview.length },
         { type: "url_citation", url: "https://user:pass@example.net/a" },
       ] }] },
@@ -27,6 +28,7 @@ it("sends only the owner's explicit question to web search and delivers validate
   const body = mock.calls.find(call => call.url.endsWith("/sendMessage"))?.body;
   expect(body).toMatchObject({ text: expect.stringContaining(preview + "\nhttps://www.rfc-editor.org/rfc/rfc1") });
   expect(JSON.stringify(body)).not.toContain("user:pass");
+  expect(JSON.stringify(body)).not.toContain("example.org/unverified");
 });
 
 it.each([
@@ -35,6 +37,7 @@ it.each([
   groupUpdate({ text: request, chatId: -501 }),
   groupUpdate({ text: request, entities: [{ type: "blockquote", offset: 0, length: request.length }] }),
   groupUpdate({ text: "Наоми, найди в интернете " + "x".repeat(510) + " sk-" + "x".repeat(24) }),
+  groupUpdate({ text: "Наоми, найди в интернете " + env.GROK_WEBHOOK_SENDER_KEY }),
 ])("does not send search for invalid or unauthorized requests", async message => {
   const app = createTestApp({ env });
   await postUpdate(app.deps, app.tasks, message);
@@ -51,4 +54,12 @@ it("does not present unsupported text as a successful search", async () => {
   const body = mock.calls.find(call => call.url.endsWith("/sendMessage"))?.body;
   expect(body).toMatchObject({ text: expect.stringContaining("Поиск не вернул источники") });
   expect(JSON.stringify(body)).not.toContain("Unverified claim");
+});
+
+it("honors explicit web search about GitHub", async () => {
+  const app = createTestApp({ env });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, посмотри в интернете, когда GitHub добавил поддержку passkeys." }));
+  expect(app.calls.find(call => call.url === responses)?.body).toMatchObject({
+    input: "когда GitHub добавил поддержку passkeys.", tools: [{ type: "web_search" }],
+  });
 });

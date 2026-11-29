@@ -56,7 +56,8 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
   }
 
   const secrets = [config.openaiApiKey, config.vaultToken, config.workspaceGitHubToken, config.telegramBotToken,
-    config.telegramWebhookSecret, config.replyTokenSecret, config.outboundApiKey ?? ""];
+    config.telegramWebhookSecret, config.replyTokenSecret, config.grokWebhookSenderKey, config.grokWebhookUrl,
+    config.outboundApiKey ?? ""];
   const hasSecret = secrets.some(secret => secret.length >= 8 && query.includes(secret)) ||
     /\b(?:gh[pousr]_[\w-]{20,}|github_pat_[\w-]{20,}|sk-[\w-]{16,}|\d{6,}:[\w-]{24,}|Bearer\s+\S+)/i.test(query);
   if (hasSecret) {
@@ -120,12 +121,18 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
       for (const [index, urls] of [...links].sort(([a], [b]) => b - a)) {
         result = result.slice(0, index) + "\n" + urls.join("\n") + "\n" + result.slice(index);
       }
-      return cleanText(result);
-    }).join("\n").trim();
+      return result;
+    }).join("\n").trim().replace(/(?:https?:\/\/|www\.)[^\s<>"’”»`]+/gi, candidate => {
+      const exact = sourceUrl(candidate);
+      if (exact && sources.has(exact)) return candidate;
+      const stem = candidate.replace(/[),.;!?]+$/, "");
+      const url = sourceUrl(stem);
+      return url && sources.has(url) ? candidate : "[ссылка не подтверждена]";
+    });
     if (!answer || !sources.size) return unavailable("Поиск не вернул источники, по которым можно проверить ответ.");
     const additional = [...sources].filter(([url]) => !linked.has(url))
       .map(([url, title]) => title ? `${title}\n${url}` : url).join("\n\n");
-    return { reply: additional ? `${answer}\n\nИсточники\n${additional}` : answer, request: journalLine(`Проверить в интернете: ${query}`, secrets),
+    return { reply: cleanText(additional ? `${answer}\n\nИсточники\n${additional}` : answer), request: journalLine(`Проверить в интернете: ${query}`, secrets),
       summary: `Проверила запрос по открытым источникам. Ссылок в ответе: ${sources.size}.` };
   } catch {
     deps.log({ event: "naomi_web_search_failed" });
