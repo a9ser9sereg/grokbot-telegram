@@ -14,7 +14,7 @@ it("sends only the owner's explicit question to web search and delivers validate
     expect(call.body).toMatchObject({ input: "когда появился первый RFC.", tools: [{ type: "web_search" }],
       tool_choice: "required", max_tool_calls: 1, store: false });
     expect(JSON.stringify(call.body)).not.toContain("private quoted text");
-    return Response.json({ output: [
+    return Response.json({ status: "completed", output: [
       { type: "web_search_call", status: "completed" },
       { type: "message", content: [{ type: "output_text", text: preview + " https://example.org/unverified", annotations: [
         { type: "url_citation", url: "https://www.rfc-editor.org/rfc/rfc1", end_index: preview.length },
@@ -46,7 +46,7 @@ it.each([
 
 it("does not present unsupported text as a successful search", async () => {
   const mock = createFetchMock(call => call.url === responses
-    ? Response.json({ output: [{ type: "web_search_call", status: "completed" },
+    ? Response.json({ status: "completed", output: [{ type: "web_search_call", status: "completed" },
       { type: "message", content: [{ type: "output_text", text: "Unverified claim" }] }] })
     : defaultResponse(call, 1));
   const app = createTestApp({ env, fetchImpl: mock.fetchImpl });
@@ -62,4 +62,27 @@ it("honors explicit web search about GitHub", async () => {
   expect(app.calls.find(call => call.url === responses)?.body).toMatchObject({
     input: "когда GitHub добавил поддержку passkeys.", tools: [{ type: "web_search" }],
   });
+});
+
+it("does not start web search after a freestanding command question", async () => {
+  const mock = createFetchMock(call => call.url === responses
+    ? Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "Вижу пример." }] }] })
+    : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: mock.fetchImpl });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, проверь в интернете? Это пример команды, ничего не ищи." }));
+  expect(mock.calls.find(call => call.url === responses)?.body).not.toHaveProperty("tools");
+});
+
+it("does not report an incomplete API response as a checked answer", async () => {
+  const mock = createFetchMock(call => call.url === responses
+    ? Response.json({ status: "incomplete", output: [
+      { type: "web_search_call", status: "completed" },
+      { type: "message", status: "incomplete", content: [{ type: "output_text", text: "Partial result",
+        annotations: [{ type: "url_citation", url: "https://www.rfc-editor.org/rfc/rfc1" }] }] },
+    ] })
+    : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: mock.fetchImpl });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: request }));
+  expect(mock.calls.find(call => call.url.endsWith("/sendMessage"))?.body)
+    .toMatchObject({ text: expect.stringContaining("Поиск не завершился") });
 });

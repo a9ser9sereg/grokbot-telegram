@@ -7,7 +7,7 @@ import { workspaceAddress } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
 
 export const WEB_SEARCH_COMMAND = "naomi:search:web";
-const SEARCH = /^(?:пожалуйста,?\s+)?(?:найди|поищи|проверь|посмотри)\s+в\s+интернете(?:\s|[:,.!?]|$)/iu;
+const SEARCH = /^(?:пожалуйста,?\s+)?(?:найди|поищи|проверь|посмотри)\s+в\s+интернете(?:[,:]?\s+|[.!?]?$)/iu;
 
 export function webSearchRequest(config: Config, text: string, privateChat: boolean): boolean {
   if (!config.openaiModel || !config.openaiWebSearch) return false;
@@ -19,6 +19,7 @@ export function webSearchRequest(config: Config, text: string, privateChat: bool
 }
 
 type SearchResponse = {
+  status?: string;
   output?: Array<{
     type: string;
     status?: string;
@@ -51,7 +52,7 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
     return { reply: "Поиск доступен владельцу по отдельной текстовой просьбе.", request: "", summary: "" };
   }
   const query = workspaceAddress(text).body.replace(SEARCH, "").trim();
-  if (!query || query.length > 600) {
+  if (!query || query.length > 600 || /(?:^|\s)не\s+(?:ищи|проверяй)(?=\s|[.!?]|$)/iu.test(query)) {
     return { reply: "Напиши, что именно найти или проверить в интернете.", request, summary: "Уточнила предмет поиска." };
   }
 
@@ -93,10 +94,10 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
     }
     const result = await response.json() as SearchResponse;
     const output = result.output ?? [];
-    if (!output.some(item => item.type === "web_search_call" && item.status === "completed")) {
+    if (result.status !== "completed" || !output.some(item => item.type === "web_search_call" && item.status === "completed")) {
       return unavailable("Поиск не завершился. Подтверждённого ответа пока нет.");
     }
-    const parts = output.filter(item => item.type === "message").flatMap(item => item.content ?? [])
+    const parts = output.filter(item => item.type === "message" && item.status !== "incomplete").flatMap(item => item.content ?? [])
       .filter(part => part.type === "output_text" && typeof part.text === "string");
     const sources = new Map<string, string>();
     const linked = new Set<string>();
@@ -109,7 +110,7 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
       for (const citation of part.annotations ?? []) {
         if (citation.type !== "url_citation") continue;
         const url = sourceUrl(citation.url);
-        if (!url || sources.has(url) || sources.size >= 4) continue;
+        if (!url || sources.has(url) || sources.size >= 3) continue;
         sources.set(url, cleanLabel(citation.title, 100) ?? "");
         const end = citation.end_index;
         if (typeof end === "number" && Number.isInteger(end) && end > 0 && end <= text.length) {
@@ -122,7 +123,7 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
         result = result.slice(0, index) + "\n" + urls.join("\n") + "\n" + result.slice(index);
       }
       return result;
-    }).join("\n").trim().replace(/(?:https?:\/\/|www\.)[^\s<>"’”»`]+/gi, candidate => {
+    }).join("\n").trim().replace(/(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"’”»`]+/gi, candidate => {
       const exact = sourceUrl(candidate);
       if (exact && sources.has(exact)) return candidate;
       const stem = candidate.replace(/[),.;!?]+$/, "");
