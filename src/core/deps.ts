@@ -49,6 +49,7 @@ export function buildDeps(options: BuildDepsOptions): AppDeps {
     config.grokWebhookSenderKey,
     config.openaiApiKey,
     config.vaultToken,
+    config.workspaceGitHubToken,
     config.replyTokenSecret,
     config.outboundApiKey ?? "",
   ]));

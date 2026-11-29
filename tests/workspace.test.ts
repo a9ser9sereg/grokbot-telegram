@@ -1,0 +1,156 @@
+import { expect, it } from "vitest";
+import { scopeKey } from "../src/core/store.js";
+import { createFetchMock, createTestApp, defaultResponse, dmUpdate, groupUpdate, postUpdate, testEnv } from "./helpers.js";
+
+const repo = "https://api.github.com/repos/example/english";
+const path = "Проба Наоми.md";
+const fileUrl = `${repo}/contents/${encodeURIComponent(path)}`;
+const base = "1".repeat(40);
+const fileSha = "2".repeat(40);
+const commit = "3".repeat(40);
+const old = "Статус: новый";
+const replacement = "Статус: проверен";
+const text = `# Тест\r\n${old}\r\nХвост  \r\n`;
+const updated = text.replace(old, replacement);
+const auth = { OPENAI_MODEL: "model", OPENAI_API_KEY: "key", WORKSPACE_GITHUB_OWNER: "example",
+  WORKSPACE_GITHUB_TOKEN: "test-workspace-secret", WAKE_ON_ANY_FROM: "42", BATCH_WINDOW_SECONDS: "4" };
+
+function file(content: string): Response {
+  const bytes = Buffer.from("\uFEFF" + content);
+  return Response.json({ type: "file", path, sha: fileSha, size: bytes.length, encoding: "base64", content: bytes.toString("base64") });
+}
+
+it("lets the Telegram owner read a UTF-8 document in the group without sending it to the model or history", async () => {
+  const mock = createFetchMock(call => {
+    if (call.url === repo) return Response.json({ full_name: "example/english", default_branch: "main" });
+    if (call.url === `${repo}/commits/main`) return Response.json({ sha: base });
+    if (call.url === `${fileUrl}?ref=${base}`) return file(text + auth.WORKSPACE_GITHUB_TOKEN);
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: testEnv(auth), fetchImpl: mock.fetchImpl });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: `/github@testbot read english ${path}` }));
+  const reply = mock.calls.find(call => call.url.endsWith("/sendMessage"));
+  expect(reply?.body).toMatchObject({ text: expect.stringContaining(old) });
+  expect(JSON.stringify(reply?.body)).not.toContain(auth.WORKSPACE_GITHUB_TOKEN);
+  expect(mock.calls.some(call => call.url.startsWith("https://api.openai.com"))).toBe(false);
+  const context = await app.deps.store.readContext(scopeKey("-500", null));
+  expect(context.some(message => message.text === "Обработала команду GitHub.")).toBe(true);
+  expect(JSON.stringify(context)).not.toContain(old);
+});
+
+it("commits an exact replacement on a separate branch and reads the returned commit back", async () => {
+  let branch: string | undefined;
+  const longReplacement = "<".repeat(2450);
+  const expected = updated.replace(replacement, longReplacement);
+  const mock = createFetchMock(call => {
+    if (call.url === repo) return Response.json({ full_name: "example/english", default_branch: "main" });
+    if (call.url === `${repo}/commits/main`) return Response.json({ sha: base });
+    if (call.url === `${fileUrl}?ref=${base}`) return file(text);
+    if (call.url === `${repo}/git/refs`) {
+      const created = call.body as { ref: string; sha: string };
+      expect(created).toMatchObject({ ref: expect.stringMatching(/^refs\/heads\/naomi\/telegram-/), sha: base });
+      branch = created.ref.replace("refs/heads/", "");
+      return Response.json({ object: { sha: base } });
+    }
+    if (call.url === fileUrl && call.method === "PUT") {
+      const body = call.body as { content: string };
+      expect(body).toMatchObject({ sha: fileSha, branch });
+      expect(Buffer.from(body.content, "base64").toString()).toBe("\uFEFF" + expected);
+      return Response.json({ commit: { sha: commit } });
+    }
+    if (call.url === `${fileUrl}?ref=${commit}`) return file(expected);
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: testEnv(auth), fetchImpl: mock.fetchImpl });
+  const message = groupUpdate({
+    text: `/github@testbot edit english ${path}\n${old}\n${longReplacement}`,
+    replyTo: { message_id: 10, text: "前".repeat(3700) },
+  });
+  await postUpdate(app.deps, app.tasks, message);
+  await postUpdate(app.deps, app.tasks, message);
+  expect(mock.calls.filter(call => call.method === "PUT")).toHaveLength(1);
+  expect(mock.calls.find(call => call.url.endsWith("/sendMessage"))?.body)
+    .toMatchObject({ text: expect.stringContaining(`https://github.com/example/english/commit/${commit}`) });
+});
+
+it.each([
+  groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, userId: 43 }),
+  groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, edited: true }),
+  groupUpdate({ text: `/github@testbot read english ${path}`, chatId: -501 }),
+  dmUpdate(`/github\u200B read english ${path}`),
+  dmUpdate(`/github read english ${path}`, 1, { via_bot: { id: 5, is_bot: true, first_name: "Inline" } }),
+  dmUpdate(`/github read english ${path}`, 1, { is_from_offline: true }),
+  dmUpdate(`/github read ../ ${path}`),
+  dmUpdate(`/github edit english .github/workflows/test.yml\n${old}\n${replacement}`),
+])("does not reach GitHub for invalid or unauthorized commands", async message => {
+  const app = createTestApp({ env: testEnv({ ...auth, ALLOWLIST_USER_IDS: "42" }) });
+  await postUpdate(app.deps, app.tasks, message);
+  expect(app.calls.some(call => call.url.startsWith("https://api.github.com"))).toBe(false);
+});
+
+it("rejects GitHub redirects without following the Location", async () => {
+  const mock = createFetchMock(call => call.url === repo
+    ? Response.redirect("https://example.net/redirect", 307) : defaultResponse(call, 1));
+  const app = createTestApp({ env: testEnv(auth), fetchImpl: mock.fetchImpl });
+  await postUpdate(app.deps, app.tasks, dmUpdate(`/github read english ${path}`));
+  expect(mock.calls.filter(call => call.url.startsWith("https://api.github.com")))
+    .toMatchObject([{ url: repo, redirect: "manual" }]);
+  expect(mock.calls.some(call => call.url.includes("example.net"))).toBe(false);
+});
+
+it("keeps a quoted GitHub preview out of a subsequent model request", async () => {
+  let modelInput: unknown;
+  const mock = createFetchMock(call => {
+    if (call.url === "https://api.openai.com/v1/responses") {
+      modelInput = call.body;
+      return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Вижу ссылку на результат." }] }] });
+    }
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: testEnv({ ...auth, BATCH_WINDOW_SECONDS: "0" }), fetchImpl: mock.fetchImpl });
+  await app.deps.store.pushContext(scopeKey("-500", null), {
+    message_id: 13, date: null, text: "/github@testbot edit english Guide.md\npeer-old-value\npeer-new-value", from: null,
+    message_thread_id: null,
+  }, 10);
+  const reply = groupUpdate({ text: "Что дальше?", replyTo: {
+    message_id: 14,
+    from: { id: 100, is_bot: true, first_name: "Naomi", username: "testbot" },
+    text: "GitHub · чтение файла\nprivate-preview-only-in-telegram",
+  } });
+  await postUpdate(app.deps, app.tasks, { ...reply, message: { ...reply.message, quote: { text: "private-preview-only-in-telegram" } } });
+  expect(modelInput).toBeDefined();
+  expect(JSON.stringify(modelInput)).toContain("GitHub · чтение файла");
+  expect(JSON.stringify(modelInput)).not.toContain("private-preview-only-in-telegram");
+  expect(JSON.stringify(modelInput)).not.toContain("peer-old-value");
+});
+
+it("does not create a GitHub branch after a conversation reset during the read", async () => {
+  let resetChat: () => Promise<unknown> = async () => undefined;
+  const mock = createFetchMock(async call => {
+    if (call.url === repo) return Response.json({ full_name: "example/english", default_branch: "main" });
+    if (call.url === `${repo}/commits/main`) return Response.json({ sha: base });
+    if (call.url === `${fileUrl}?ref=${base}`) {
+      await resetChat();
+      return file(text);
+    }
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: testEnv(auth), fetchImpl: mock.fetchImpl });
+  resetChat = () => app.deps.store.resetChat("-500", 99);
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}` }));
+  expect(mock.calls.some(call => call.url === `${fileUrl}?ref=${base}`)).toBe(true);
+  expect(mock.calls.filter(call => call.url.startsWith(repo)).map(call => call.method)).toEqual(["GET", "GET", "GET"]);
+});
+
+it("never forwards an unaddressed group command into the bot's later context", async () => {
+  const app = createTestApp({ env: testEnv(auth) });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: `/github edit english ${path}\n${old}\n${replacement}` }));
+  expect(app.calls).toHaveLength(0);
+  expect(await app.deps.store.readContext(scopeKey("-500", null))).toEqual([]);
+});
+
+it("lets the owner reset the private workspace even with a group-only general allowlist", async () => {
+  const app = createTestApp({ env: testEnv({ ...auth, ALLOWLIST_USER_IDS: "", ALLOWLIST_CHAT_IDS: "-500" }) });
+  await postUpdate(app.deps, app.tasks, dmUpdate("/new"));
+  expect(await app.deps.store.contextFloor("42")).toBe(11);
+});

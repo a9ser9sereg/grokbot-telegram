@@ -8,6 +8,7 @@ import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
+import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
 import { json, readLimitedBody } from "./http.js";
 import { forwardFocus, resolveWake } from "./focus.js";
@@ -83,12 +84,13 @@ async function handleClaimedUpdate(
   }
 
   const edited = Boolean(update.edited_message);
-  const message = update.message ?? update.edited_message;
-  if (!message?.chat || typeof message.chat.id !== "number") {
+  const incoming = update.message ?? update.edited_message;
+  if (!incoming?.chat || typeof incoming.chat.id !== "number") {
     deps.log({ event: "update_dropped", reason: "ignored_update", update_id: update.update_id });
     return json(200, { ok: true });
   }
 
+  const message = sanitizeWorkspaceReply(incoming);
   const chatId = String(message.chat.id);
   const sender = senderUser(message);
   const userId = sender ? String(sender.id) : null;
@@ -115,7 +117,15 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
-  if (!isAllowlisted(userId, chatId, deps.config)) {
+  const privateChat = message.chat.type === "private";
+  const workCommand = message.text !== undefined && workspaceCommand(deps.config, message.text, privateChat);
+  if (!workCommand && reservedWorkspaceText(messageText(message))) return json(200, { ok: true });
+  const privateWorkspaceOwner = privateChat && workspaceOwner(deps.config, userId) &&
+    workspaceChat(deps.config, message.chat.type, chatId, userId);
+  const resetRequest = !edited && !isForwarded(message) && isResetRequest(message, deps.config.telegramBotUsername);
+  if (workCommand && !workspaceChat(deps.config, message.chat.type, chatId, userId)) return json(200, { ok: true });
+  if (!isAllowlisted(userId, chatId, deps.config) &&
+      !(privateWorkspaceOwner && (workCommand || (deps.config.workspaceGitHubOwner && resetRequest)))) {
     deps.log({
       event: "update_dropped",
       reason: "not_allowlisted",
@@ -129,7 +139,7 @@ async function handleClaimedUpdate(
   const threadId = topicThreadId(message);
   const scope = scopeKey(chatId, threadId);
   const owner = userId !== null && !message.sender_chat && deps.config.wakeOnAnyFrom.has(userId);
-  if (owner && !edited && !isForwarded(message) && isResetRequest(message, deps.config.telegramBotUsername)) {
+  if (owner && resetRequest) {
     // A duplicate can arrive while an earlier reset is still pending. Run the
     // same idempotent reset so the duplicate cannot falsely acknowledge it.
     return handleReset(deps, update.update_id, message, chatId, scope);
@@ -138,12 +148,18 @@ async function handleClaimedUpdate(
     deps.log({ event: "update_dropped", reason: "duplicate", update_id: update.update_id });
     return json(200, { ok: true });
   }
-  const contextMessage = contextEntry(message, deps.config);
+  if (workCommand && (edited || isForwarded(message) || message.via_bot ||
+      message.is_from_offline || message.text !== cleanText(message.text!))) {
+    return json(200, { ok: true });
+  }
+  const contextMessage = workCommand ? null : contextEntry(message, deps.config);
   const remembered = await rememberContext(deps, scope, chatId, contextMessage);
 
   // Recorded first, then decided from the history that was already there.
-  const address = resolveWake(message, deps.config, remembered.preceding);
-  if (owner && !edited && deps.config.batchWindowMs > 0 && isGroupChat(message)) {
+  const address = workCommand
+    ? { addressed: true, how: "command" as const, command: WORKSPACE_GITHUB_COMMAND, silence: null }
+    : resolveWake(message, deps.config, remembered.preceding);
+  if (!workCommand && owner && !edited && deps.config.batchWindowMs > 0 && isGroupChat(message)) {
     return handleBatched(deps, { update, message, chatId, threadId, scope, address, remembered, now });
   }
   if (!address.addressed || !address.how) {
@@ -191,12 +207,12 @@ async function handleClaimedUpdate(
 
   const wake = await buildWakeEvent({
     config: deps.config,
-    message,
+    message: workCommand ? { ...message, reply_to_message: undefined, quote: undefined } : message,
     edited,
     updateId: update.update_id,
     addressedHow: address.how,
     command: address.command,
-    shortTerm: remembered.shortTerm,
+    shortTerm: workCommand ? [] : remembered.shortTerm,
     nowMs: now,
   });
   if (!wake) {
@@ -212,6 +228,7 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
+  if (workCommand && wake.message.text !== message.text) return json(200, { ok: true });
   if (!await claimMessage(deps, update.update_id, chatId, message.message_id, edited, now)) return json(200, { ok: true });
 
   // Typing is pointless once the reply token has expired, so the ceiling never outlives it.
@@ -285,7 +302,7 @@ async function rememberContext(
     if (!deps.config.openaiModel) return { shortTerm: recorded.prior, preceding: recorded.preceding };
     const floor = await deps.store.contextFloor(chatId);
     const shortTerm = [...new Map([...local, ...recorded.prior].map(item => [item.message_id, item])).values()]
-      .filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor)
+      .filter(item => !workspaceHistoryText(item.text) && (item.in_reply_to_message_id ?? item.message_id) > floor)
       .sort((left, right) => left.message_id - right.message_id)
       .slice(-deps.config.contextLimit);
     return { shortTerm, preceding: recorded.preceding.filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor) };
