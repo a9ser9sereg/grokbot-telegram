@@ -20,15 +20,22 @@ function file(content: string): Response {
   return Response.json({ type: "file", path, sha: fileSha, size: bytes.length, encoding: "base64", content: bytes.toString("base64") });
 }
 
-it("lets the Telegram owner read a UTF-8 document in the group without sending it to the model or history", async () => {
+it.each([
+  `/github@testbot read english ${path}`,
+  `Наоми, прочитай «${path}» в репозитории english.`,
+  `@testbot, пожалуйста, открой https://github.com/example/english/blob/main/${encodeURIComponent(path)}.`,
+  "Naomi, покажи README репозитория english",
+])("reads a UTF-8 document without exposing it to the model or history: %s", async request => {
   const mock = createFetchMock(call => {
     if (call.url === repo) return Response.json({ full_name: "example/english", default_branch: "main" });
     if (call.url === `${repo}/commits/main`) return Response.json({ sha: base });
-    if (call.url === `${fileUrl}?ref=${base}`) return file(text + auth.WORKSPACE_GITHUB_TOKEN);
+    if (call.url === `${fileUrl}?ref=${base}` || call.url === `${repo}/readme?ref=${base}`) {
+      return file(text + auth.WORKSPACE_GITHUB_TOKEN);
+    }
     return defaultResponse(call, 1);
   });
   const app = createTestApp({ env: testEnv(auth), fetchImpl: mock.fetchImpl });
-  await postUpdate(app.deps, app.tasks, groupUpdate({ text: `/github@testbot read english ${path}` }));
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: request }));
   const reply = mock.calls.find(call => call.url.endsWith("/sendMessage"));
   expect(reply?.body).toMatchObject({ text: expect.stringContaining(old) });
   expect(JSON.stringify(reply?.body)).not.toContain(auth.WORKSPACE_GITHUB_TOKEN);
@@ -38,7 +45,7 @@ it("lets the Telegram owner read a UTF-8 document in the group without sending i
   expect(JSON.stringify(context)).not.toContain(old);
 });
 
-it("commits an exact replacement on a separate branch and reads the returned commit back", async () => {
+it.each(["slash", "natural"] as const)("commits and reads back an exact %s replacement on a separate branch", async form => {
   let branch: string | undefined;
   const longReplacement = "<".repeat(2450);
   const expected = updated.replace(replacement, longReplacement);
@@ -63,7 +70,8 @@ it("commits an exact replacement on a separate branch and reads the returned com
   });
   const app = createTestApp({ env: testEnv(auth), fetchImpl: mock.fetchImpl });
   const message = groupUpdate({
-    text: `/github@testbot edit english ${path}\n${old}\n${longReplacement}`,
+    text: form === "slash" ? `/github@testbot edit english ${path}\n${old}\n${longReplacement}` :
+      `Наоми, в файле «${path}» репозитория english замени «${old}» на «${longReplacement}».`,
     replyTo: { message_id: 10, text: "前".repeat(3700) },
   });
   await postUpdate(app.deps, app.tasks, message);
@@ -74,6 +82,17 @@ it("commits an exact replacement on a separate branch and reads the returned com
 });
 
 it.each([
+  groupUpdate({ text: `Наоми, замени в файле «${path}» репозитория english «${old}» на «${replacement}».`, userId: 43 }),
+  groupUpdate({ text: `Наоми, замени в файле «${path}» репозитория english «${old}» на «${replacement}».`, edited: true }),
+  groupUpdate({ text: `Наоми, прочитай «${path}» в репозитории english.`, chatId: -501 }),
+  groupUpdate({ text: `Замени в файле «${path}» репозитория english «${old}» на «${replacement}».` }),
+  groupUpdate({ text: `Наоми, в файле «${path}» репозитория english объясни, как заменить «${old}» на «${replacement}».` }),
+  groupUpdate({ text: `Наоми, не заменяй в файле «${path}» репозитория english «${old}» на «${replacement}».` }),
+  dmUpdate(`Прочитай https://github.com/other/english/blob/main/${encodeURIComponent(path)}.`),
+  dmUpdate(`Прочитай https://github.com/example/english/blob/main/folder/../${encodeURIComponent(path)}.`),
+  dmUpdate(`Прочитай «${path}» и README.md в репозитории english.`),
+  dmUpdate(`Замени в «${path}» репозитория english или fork «${old}» на «${replacement}».`),
+  dmUpdate(`Замени «${old}» в репозитории english.`),
   groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, userId: 43 }),
   groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, edited: true }),
   groupUpdate({ text: `/github@testbot read english ${path}`, chatId: -501 }),
@@ -109,7 +128,7 @@ it("keeps a quoted GitHub preview out of a subsequent model request", async () =
   });
   const app = createTestApp({ env: testEnv({ ...auth, BATCH_WINDOW_SECONDS: "0" }), fetchImpl: mock.fetchImpl });
   await app.deps.store.pushContext(scopeKey("-500", null), {
-    message_id: 13, date: null, text: "/github@testbot edit english Guide.md\npeer-old-value\npeer-new-value", from: null,
+    message_id: 13, date: null, text: "Наоми, в Guide.md репозитория english замени «peer-old-value» на «peer-new-value».", from: null,
     message_thread_id: null,
   }, 10);
   const reply = groupUpdate({ text: "Что дальше?", replyTo: {

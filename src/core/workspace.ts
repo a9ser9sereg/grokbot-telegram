@@ -3,6 +3,7 @@ import type { AppDeps } from "./deps.js";
 import { journalLine } from "./journal.js";
 import { cleanText } from "./text.js";
 import type { TelegramMessage, WakeEvent } from "./types.js";
+import { naturalWorkspaceRequest, workspaceAddress, type WorkspaceCommand } from "./workspace-language.js";
 
 export const WORKSPACE_GITHUB_COMMAND = "naomi:workspace:github";
 export const WORKSPACE_READ_HEADER = "GitHub · чтение файла";
@@ -16,7 +17,8 @@ const MAX_FILE = 96 * 1024;
 const USAGE = "Используй /github read репозиторий путь или /github edit репозиторий путь, затем с новой строки исходный фрагмент и ещё с новой строки его замену.";
 
 export function reservedWorkspaceText(text: string): boolean {
-  return COMMAND.test(cleanText(text));
+  const clean = cleanText(text);
+  return COMMAND.test(clean) || naturalWorkspaceRequest(clean) !== null;
 }
 
 export function workspaceHistoryText(text: string): boolean {
@@ -27,7 +29,7 @@ export function workspaceHistoryText(text: string): boolean {
 export function workspaceReplyLabel(parent: TelegramMessage): string | null {
   const text = parent.text ?? parent.caption ?? "";
   if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
-  if (reservedWorkspaceText(text)) return "Команда GitHub";
+  if (reservedWorkspaceText(text)) return "Запрос к GitHub";
   return null;
 }
 
@@ -46,7 +48,11 @@ export function sanitizeWorkspaceReply(message: TelegramMessage): TelegramMessag
 export function workspaceCommand(config: Config, text: string, privateChat: boolean): boolean {
   if (!config.openaiModel || !OWNER.test(config.workspaceGitHubOwner)) return false;
   const match = COMMAND.exec(text);
-  return Boolean(match && (match[1] ? match[1].toLowerCase() === config.telegramBotUsername.toLowerCase() : privateChat));
+  const username = config.telegramBotUsername.toLowerCase();
+  if (match) return match[1] ? match[1].toLowerCase() === username : privateChat;
+  const { addressee } = workspaceAddress(text);
+  const addressed = addressee ? addressee === `@${username}` || addressee === "наоми" || addressee === "naomi" : privateChat;
+  return addressed && naturalWorkspaceRequest(text) !== null;
 }
 
 export function workspaceOwner(config: Config, userId: string | null | undefined): boolean {
@@ -59,25 +65,32 @@ export function workspaceChat(config: Config, type: string, chatId: string, user
 }
 
 type Exchange = { reply: string; request: string; summary: string };
-type Command = { op: "read" | "edit"; repo: string; path: string; old?: string; replacement?: string };
 type File = { sha: string; text: string; bom: boolean };
 
-function parse(text: string): Command | null {
+function validPath(path: string): boolean {
+  return path.length <= 320 && cleanText(path) === path && !/[\n\t\\%?#]/.test(path) &&
+    path.split("/").every(segment => segment && segment !== "." && segment !== "..");
+}
+
+function parse(text: string, owner: string): WorkspaceCommand | null {
   if (text.length > 2600) return null;
-  const [first = "", ...lines] = text.split("\n");
-  const match = /^\/github(?:@[\w]+)?[ \t]+(read|edit)[ \t]+(\S+)[ \t]+(.+)$/i.exec(first);
-  if (!match) return null;
-  const op = match[1]!.toLowerCase() as Command["op"];
-  const repo = match[2]!;
-  const path = match[3]!.trim();
-  if (!REPOSITORY.test(repo) || repo === "." || repo === ".." ||
-      path.length > 320 || path.includes("\\") || /[%?#]/.test(path) ||
-      path.split("/").some(segment => !segment || segment === "." || segment === "..")) return null;
-  if (op === "read") return lines.length === 0 ? { op, repo, path } : null;
-  const [old, replacement] = lines;
-  if (lines.length !== 2 || !old?.trim() || replacement === undefined || old === replacement ||
-      path.split("/").some(segment => segment.toLowerCase() === ".github")) return null;
-  return { op, repo, path, old, replacement };
+  let command = naturalWorkspaceRequest(text)?.command ?? null;
+  if (COMMAND.test(text)) {
+    const [first = "", ...lines] = text.split("\n");
+    const match = /^\/github(?:@[\w]+)?[ \t]+(read|edit)[ \t]+(\S+)[ \t]+(.+)$/i.exec(first);
+    if (!match) return null;
+    const [, op, repo, filePath] = match;
+    const path = filePath!.trim();
+    if (op!.toLowerCase() === "read" && lines.length === 0) command = { op: "read", repo: repo!, path };
+    if (op!.toLowerCase() === "edit" && lines.length === 2) {
+      command = { op: "edit", repo: repo!, path, old: lines[0]!, replacement: lines[1]! };
+    }
+  }
+  if (!command || !REPOSITORY.test(command.repo) || command.repo === "." || command.repo === ".." ||
+      (command.owner && command.owner.toLowerCase() !== owner) || !validPath(command.path)) return null;
+  if (command.op === "edit" && (!command.old.trim() || command.old === command.replacement ||
+      command.path.split("/").some(segment => segment.toLowerCase() === ".github"))) return null;
+  return command;
 }
 
 function decodeFile(file: unknown, path: string): File | null {
@@ -115,12 +128,15 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
       wake.message.forward_origin || wake.batch || wake.message.files.length) {
     return { reply: "Команды GitHub доступны владельцу в новом текстовом сообщении.", request: "", summary: "" };
   }
-  const command = parse(text);
+  const command = parse(text, config.workspaceGitHubOwner);
   if (!command) {
-    const usage = wake.chat.type === "private" ? USAGE : USAGE.replaceAll("/github", `/github@${config.telegramBotUsername}`);
+    const slashUsage = wake.chat.type === "private" ? USAGE : USAGE.replaceAll("/github", `/github@${config.telegramBotUsername}`);
+    const usage = COMMAND.test(text) ? slashUsage :
+      "Укажи один файл и репозиторий. Для правки напиши, какой фрагмент на какой заменить, например «старый текст» на «новый текст».";
     return { reply: usage, request: "Уточнить команду GitHub.", summary: "Показала формат команды." };
   }
-  const { op, repo, path } = command;
+  const { op, repo } = command;
+  let { path } = command;
   const owner = config.workspaceGitHubOwner;
   const target = `${owner}/${repo}`;
   const secrets = [config.workspaceGitHubToken, config.vaultToken, config.openaiApiKey,
@@ -132,7 +148,7 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
 
   const fetchImpl = deps.fetchImpl;
   const api = `https://api.github.com/repos/${target}`;
-  const escapedPath = path.split("/").map(encodeURIComponent).join("/");
+  const fileEndpoint = () => path.split("/").map(encodeURIComponent).join("/");
   const web = `https://github.com/${target}`;
   async function json<T>(endpoint: string, method = "GET", body?: object): Promise<T> {
     const response = await fetchImpl(api + endpoint, {
@@ -154,7 +170,7 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
     return await response.json() as T;
   }
   async function readFile(ref: string): Promise<File | null> {
-    return decodeFile(await json(`/contents/${escapedPath}?ref=${ref}`), path);
+    return decodeFile(await json(`/contents/${fileEndpoint()}?ref=${ref}`), path);
   }
 
   const active = async () => !(await deps.store.isWakeClosed(wake.reply.wake_id, deps.now())) &&
@@ -169,18 +185,32 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
     }
     const base = await json<{ sha?: string }>(`/commits/${encodeURIComponent(metadata.default_branch)}`);
     if (!base.sha || !SHA.test(base.sha)) return result("Не удалось подтвердить версию файла.");
-    const file = await readFile(base.sha);
+    if (command.ref && command.ref !== metadata.default_branch && command.ref.toLowerCase() !== base.sha.toLowerCase()) {
+      return result("Ссылка ведёт на другую версию. Пришли ссылку на файл в основной ветке.");
+    }
+    let file: File | null;
+    if (command.readme) {
+      const readme = await json<{ path?: string }>(`/readme?ref=${base.sha}`);
+      if (typeof readme.path !== "string" || !validPath(readme.path) ||
+          (op === "edit" && readme.path.split("/").some(segment => segment.toLowerCase() === ".github"))) {
+        return result("Открой README по точному пути, чтобы я могла проверить файл.");
+      }
+      path = readme.path;
+      file = decodeFile(readme, path);
+    } else {
+      file = await readFile(base.sha);
+    }
     if (!file) return result("Могу открыть обычный файл UTF-8 размером до 96 КБ.");
     if (op === "read") {
       const preview = cleanText(file.text, 5000).split("\n").slice(0, 12)
         .map(line => journalLine(line, secrets)).join("\n").slice(0, 1000);
-      return result(`${WORKSPACE_READ_HEADER}\nПрочитала ${path}. Первые строки:\n${preview || "(пусто)"}\n${web}/blob/${base.sha}/${escapedPath}`,
+      return result(`${WORKSPACE_READ_HEADER}\nПрочитала ${path}. Первые строки:\n${preview || "(пусто)"}\n${web}/blob/${base.sha}/${fileEndpoint()}`,
         `Прочитала файл в коммите ${base.sha.slice(0, 7)}.`);
     }
 
     if (metadata.archived || !WAKE.test(wake.reply.wake_id)) return result("Этот репозиторий сейчас недоступен для правки.");
-    const old = command.old!;
-    const replacement = command.replacement!;
+    const old = command.old;
+    const replacement = command.replacement;
     const index = file.text.indexOf(old);
     if (index < 0 || file.text.indexOf(old, index + 1) >= 0) {
       return result("Остановилась: исходный фрагмент должен встречаться ровно один раз.");
@@ -202,7 +232,7 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
     let commit = head;
     if (head === base.sha) {
       if (!await active()) return result("Остановила правку: запрос отменён или истёк.");
-      const written = await json<{ commit?: { sha?: string } }>(`/contents/${escapedPath}`, "PUT", {
+      const written = await json<{ commit?: { sha?: string } }>(`/contents/${fileEndpoint()}`, "PUT", {
         branch, sha: file.sha, message: `Update ${path} from Telegram`, content: encodeFile(updated, file.bom),
       });
       if (!written.commit?.sha || !SHA.test(written.commit.sha)) throw new Error("invalid commit");
