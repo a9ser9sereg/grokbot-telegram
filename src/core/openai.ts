@@ -7,6 +7,7 @@ import { readLimitedBytes } from "./http.js";
 import { CONTEXT_TEXT_LIMIT } from "./payload.js";
 import { handleFileDownload, handleSend } from "./outbound.js";
 import type { WakeEvent, WakeFile } from "./types.js";
+import { answerWorkspace } from "./workspace.js";
 
 const INSTRUCTIONS = [
   "Ты Наоми, четвёртая помощница в Telegram-группе «Помощницы». Другие участницы: Хелен, Эмбер и Лиана.",
@@ -30,9 +31,17 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   if (!config.openaiApiKey) return failed(0, "openai_not_configured");
   if (await wasReset(deps, wake)) return await finishReset(deps, wake);
   const logging = journalEnabled(deps) && Boolean(wake.from && config.wakeOnAnyFrom.has(wake.from.id));
+  if (await deps.store.isWakeClosed(wake.reply.wake_id, deps.now())) {
+    return { ok: true, status: 200, reason: "wake_closed", ambiguous: false };
+  }
+  const workspace = wake.command === "github" && Date.parse(wake.reply.expires_at) > deps.now()
+    ? await answerWorkspace(deps, wake) : null;
   let text: string;
   let journal: Pick<JournalEntry, "request" | "summary"> | undefined;
-  try {
+  if (workspace) {
+    text = workspace.reply;
+    if (logging) journal = { request: workspace.request, summary: workspace.summary };
+  } else try {
     const attachments = await readAttachments(deps, wake);
     if (await wasReset(deps, wake)) return await finishReset(deps, wake);
     await rememberVoiceTurns(deps, wake, attachments.voice);
@@ -89,7 +98,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
       if (output) {
         text = output.reply;
         const secrets = [
-          config.openaiApiKey, config.vaultToken, config.telegramBotToken, config.telegramWebhookSecret,
+          config.openaiApiKey, config.vaultToken, config.workspaceGitHubToken, config.telegramBotToken, config.telegramWebhookSecret,
           config.replyTokenSecret, config.grokWebhookSenderKey, config.outboundApiKey ?? "",
         ];
         journal = { request: journalLine(output.request, secrets), summary: journalLine(output.summary, secrets) };
@@ -135,7 +144,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
         text,
         final: true,
       }),
-    }), deps);
+    }), deps, workspace ? { transcriptText: "Обработала команду GitHub." } : undefined);
     const result = await sent.json() as { ambiguous?: boolean; error?: string; sent_parts?: number };
     if (sent.ok && entry && !queued) {
       await retryJournalFallback(deps, entry);

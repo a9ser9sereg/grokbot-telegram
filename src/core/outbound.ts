@@ -25,7 +25,7 @@ interface SendBody {
 
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 
-export async function handleSend(request: Request, deps: AppDeps): Promise<Response> {
+export async function handleSend(request: Request, deps: AppDeps, options?: { transcriptText: string }): Promise<Response> {
   const credential = await authenticate(request, deps);
   if (!credential.ok) return credential.response;
   const parsed = await readJson(request, deps.config.maxBodyBytes);
@@ -63,7 +63,7 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
     replyTo,
     disableNotification: typeof body.disable_notification === "boolean" ? body.disable_notification : null,
     items: parts.map((part, index) => ({
-      transcript: part,
+      transcript: options ? (index === 0 ? options.transcriptText : "") : part,
       send(silent) {
         const input: {
           chat_id: string;

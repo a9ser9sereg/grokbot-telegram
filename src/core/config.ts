@@ -14,6 +14,8 @@ export interface Config {
   openaiApiKey: string;
   vaultRepo: string;
   vaultToken: string;
+  workspaceGitHubOwner: string;
+  workspaceGitHubToken: string;
   grokWebhookUrl: string;
   grokWebhookSenderKey: string;
   replyTokenSecret: string;
@@ -285,6 +287,8 @@ export function loadConfig(env: EnvSource): Config {
     openaiApiKey: readString(env, "OPENAI_API_KEY"),
     vaultRepo: readString(env, "VAULT_GITHUB_REPO"),
     vaultToken: readString(env, "VAULT_GITHUB_TOKEN"),
+    workspaceGitHubOwner: readString(env, "WORKSPACE_GITHUB_OWNER").toLowerCase(),
+    workspaceGitHubToken: readString(env, "WORKSPACE_GITHUB_TOKEN"),
     grokWebhookUrl,
     grokWebhookSenderKey: readString(env, "GROK_WEBHOOK_SENDER_KEY"),
     replyTokenSecret: replySecret.length >= MIN_REPLY_SECRET_LENGTH ? replySecret : "",

@@ -1,0 +1,180 @@
+import type { Config } from "./config.js";
+import type { AppDeps } from "./deps.js";
+import { journalLine } from "./journal.js";
+import { cleanText } from "./text.js";
+import type { WakeEvent } from "./types.js";
+
+const COMMAND = /^\/github(?:@([\w]+))?(?=\s|$)/i;
+const OWNER = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
+const REPOSITORY = /^[a-z\d_.-]{1,100}$/i;
+const SHA = /^[a-f0-9]{40}$/i;
+const WAKE = /^[a-f0-9-]{36}$/i;
+const MAX_FILE = 96 * 1024;
+const USAGE = "Используй /github read репозиторий путь или /github edit репозиторий путь, затем с новой строки исходный фрагмент и ещё с новой строки его замену.";
+
+export function workspaceCommand(config: Config, text: string, privateChat: boolean): boolean {
+  if (!config.openaiModel || !OWNER.test(config.workspaceGitHubOwner)) return false;
+  const match = COMMAND.exec(text);
+  return Boolean(match && (match[1] ? match[1].toLowerCase() === config.telegramBotUsername.toLowerCase() : privateChat));
+}
+
+export function workspaceOwner(config: Config, userId: string | null | undefined): boolean {
+  return Boolean(userId && config.wakeOnAnyFrom.size === 1 && config.wakeOnAnyFrom.has(userId));
+}
+
+type Exchange = { reply: string; request: string; summary: string };
+type Command = { op: "read" | "edit"; repo: string; path: string; old?: string; replacement?: string };
+type File = { sha: string; text: string; bom: boolean };
+
+function parse(text: string): Command | null {
+  if (text.length > 2600) return null;
+  const [first = "", ...lines] = text.split("\n");
+  const match = /^\/github(?:@[\w]+)?[ \t]+(read|edit)[ \t]+(\S+)[ \t]+(.+)$/i.exec(first);
+  if (!match) return null;
+  const op = match[1]!.toLowerCase() as Command["op"];
+  const repo = match[2]!;
+  const path = match[3]!.trim();
+  if (!REPOSITORY.test(repo) || repo === "." || repo === ".." ||
+      path.length > 320 || path.includes("\\") || /[%?#]/.test(path) ||
+      path.split("/").some(segment => !segment || segment === "." || segment === "..")) return null;
+  if (op === "read") return lines.length === 0 ? { op, repo, path } : null;
+  const [old, replacement] = lines;
+  if (lines.length !== 2 || !old?.trim() || replacement === undefined || old === replacement ||
+      path.split("/").some(segment => segment.toLowerCase() === ".github")) return null;
+  return { op, repo, path, old, replacement };
+}
+
+function decodeFile(file: unknown, path: string): File | null {
+  if (typeof file !== "object" || file === null) return null;
+  const value = file as { type?: string; path?: string; sha?: string; content?: string; encoding?: string; size?: number; target?: string; submodule_git_url?: string };
+  if (value.type !== "file" || value.target !== undefined || value.submodule_git_url !== undefined ||
+      value.path !== path || !value.sha || !SHA.test(value.sha) || value.encoding !== "base64" ||
+      typeof value.size !== "number" || !Number.isSafeInteger(value.size) || value.size > MAX_FILE ||
+      typeof value.content !== "string" || value.content.length > MAX_FILE * 2) return null;
+  const bytes = Uint8Array.from(atob(value.content), character => character.charCodeAt(0));
+  if (bytes.length !== value.size || bytes.includes(0)) return null;
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  return { sha: value.sha, text: text.startsWith("\uFEFF") ? text.slice(1) : text, bom: text.startsWith("\uFEFF") };
+}
+
+function encodeFile(text: string, bom: boolean): string {
+  const bytes = new TextEncoder().encode(bom ? "\uFEFF" + text : text);
+  let content = "";
+  for (let i = 0; i < bytes.length; i += 8192) content += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(content);
+}
+
+class GitHubFailure extends Error {
+  constructor(readonly status: number) {
+    super("GitHub request failed");
+  }
+}
+
+export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<Exchange | null> {
+  const { config } = deps;
+  const text = wake.message.text;
+  if (!workspaceCommand(config, text, wake.chat.type === "private")) return null;
+  if (!workspaceOwner(config, wake.from?.id) || wake.from?.is_bot || wake.edited ||
+      wake.message.forward_origin || wake.batch || wake.message.files.length) {
+    return { reply: "Команды GitHub доступны владельцу в новом текстовом сообщении.", request: "", summary: "" };
+  }
+  const command = parse(text);
+  if (!command) {
+    const usage = wake.chat.type === "private" ? USAGE : USAGE.replaceAll("/github", `/github@${config.telegramBotUsername}`);
+    return { reply: usage, request: "Уточнить команду GitHub.", summary: "Показала формат команды." };
+  }
+  const { op, repo, path } = command;
+  const owner = config.workspaceGitHubOwner;
+  const target = `${owner}/${repo}`;
+  const secrets = [config.workspaceGitHubToken, config.vaultToken, config.openaiApiKey,
+    config.telegramBotToken, config.telegramWebhookSecret, config.replyTokenSecret,
+    config.grokWebhookSenderKey, config.outboundApiKey ?? ""];
+  const request = journalLine(`${op === "read" ? "Прочитать" : "Исправить"} файл ${path} в ${target}.`, secrets);
+  const result = (reply: string, summary = reply): Exchange => ({ reply, request, summary });
+  if (!config.workspaceGitHubToken) return result("Доступ Наоми к GitHub пока не подключён.");
+
+  const fetchImpl = deps.fetchImpl;
+  const api = `https://api.github.com/repos/${target}`;
+  const escapedPath = path.split("/").map(encodeURIComponent).join("/");
+  const web = `https://github.com/${target}`;
+  async function json<T>(endpoint: string, method = "GET", body?: object): Promise<T> {
+    const response = await fetchImpl(api + endpoint, {
+      method,
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${config.workspaceGitHubToken}`,
+        "user-agent": "naomi-telegram-workspace",
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      redirect: "manual",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new GitHubFailure(response.status);
+    }
+    return await response.json() as T;
+  }
+  async function readFile(ref: string): Promise<File | null> {
+    return decodeFile(await json(`/contents/${escapedPath}?ref=${ref}`), path);
+  }
+
+  let writeStarted = false;
+  const branch = `naomi/telegram-${wake.reply.wake_id}`;
+  try {
+    const metadata = await json<{ full_name?: string; default_branch?: string; archived?: boolean }>("");
+    if (metadata.full_name?.toLowerCase() !== target.toLowerCase() || !metadata.default_branch) {
+      return result("Не удалось подтвердить репозиторий.");
+    }
+    const base = await json<{ sha?: string }>(`/commits/${encodeURIComponent(metadata.default_branch)}`);
+    if (!base.sha || !SHA.test(base.sha)) return result("Не удалось подтвердить версию файла.");
+    const file = await readFile(base.sha);
+    if (!file) return result("Могу открыть обычный файл UTF-8 размером до 96 КБ.");
+    if (op === "read") {
+      const preview = cleanText(file.text, 5000).split("\n").slice(0, 12)
+        .map(line => journalLine(line, secrets)).join("\n").slice(0, 1000);
+      return result(`Прочитала ${path}. Первые строки:\n${preview || "(пусто)"}\n${web}/blob/${base.sha}/${escapedPath}`,
+        `Прочитала файл в коммите ${base.sha.slice(0, 7)}.`);
+    }
+
+    if (metadata.archived || !WAKE.test(wake.reply.wake_id)) return result("Этот репозиторий сейчас недоступен для правки.");
+    const old = command.old!;
+    const replacement = command.replacement!;
+    const index = file.text.indexOf(old);
+    if (index < 0 || file.text.indexOf(old, index + 1) >= 0) {
+      return result("Остановилась: исходный фрагмент должен встречаться ровно один раз.");
+    }
+    const updated = file.text.slice(0, index) + replacement + file.text.slice(index + old.length);
+    if (new TextEncoder().encode(updated).length + (file.bom ? 3 : 0) > MAX_FILE) return result("После замены файл превысит 96 КБ.");
+    const refPath = `/git/ref/heads/${branch}`;
+    const branchRef = () => json<{ object?: { sha?: string } }>(refPath);
+    writeStarted = true;
+    let head: string | undefined;
+    try {
+      head = (await json<{ object?: { sha?: string } }>("/git/refs", "POST", { ref: `refs/heads/${branch}`, sha: base.sha })).object?.sha;
+    } catch (error) {
+      if (!(error instanceof GitHubFailure) || (error.status !== 409 && error.status !== 422)) throw error;
+      head = (await branchRef()).object?.sha;
+    }
+    if (!head || !SHA.test(head)) throw new Error("invalid branch");
+    let commit = head;
+    if (head === base.sha) {
+      const written = await json<{ commit?: { sha?: string } }>(`/contents/${escapedPath}`, "PUT", {
+        branch, sha: file.sha, message: `Update ${path} from Telegram`, content: encodeFile(updated, file.bom),
+      });
+      if (!written.commit?.sha || !SHA.test(written.commit.sha)) throw new Error("invalid commit");
+      commit = written.commit.sha;
+    }
+    const saved = await readFile(commit);
+    if (!saved || saved.text !== updated || saved.bom !== file.bom) throw new Error("verification failed");
+    return result(`Внесла одну замену и сверила файл в коммите ${commit.slice(0, 7)}.\n${web}/commit/${commit}`,
+      `Внесла и сверила замену в ветке ${branch}, коммит ${commit.slice(0, 7)}.`);
+  } catch (error) {
+    const status = error instanceof GitHubFailure ? error.status : null;
+    deps.log({ event: "workspace_github_failed", op, status });
+    if (writeStarted) return result(`Итог правки пока не подтверждён. Проверь ветку ${web}/tree/${branch}.`);
+    if (status === 401 || status === 403 || status === 404) return result("GitHub не дал доступ к репозиторию или файлу по этому пути.");
+    return result("GitHub не вернул проверяемый результат. Попробуй ещё раз.");
+  }
+}

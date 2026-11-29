@@ -8,6 +8,7 @@ import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
+import { workspaceCommand, workspaceOwner } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
 import { json, readLimitedBody } from "./http.js";
 import { forwardFocus, resolveWake } from "./focus.js";
@@ -115,7 +116,10 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
-  if (!isAllowlisted(userId, chatId, deps.config)) {
+  const privateChat = message.chat.type === "private";
+  const workCommand = message.text !== undefined && workspaceCommand(deps.config, message.text, privateChat);
+  const canUseWorkCommand = workCommand && workspaceOwner(deps.config, userId);
+  if (!isAllowlisted(userId, chatId, deps.config) && !(privateChat && canUseWorkCommand)) {
     deps.log({
       event: "update_dropped",
       reason: "not_allowlisted",
@@ -138,12 +142,17 @@ async function handleClaimedUpdate(
     deps.log({ event: "update_dropped", reason: "duplicate", update_id: update.update_id });
     return json(200, { ok: true });
   }
-  const contextMessage = contextEntry(message, deps.config);
+  if (workCommand && (edited || isForwarded(message) || message.text !== cleanText(message.text!))) {
+    return json(200, { ok: true });
+  }
+  const contextMessage = workCommand ? null : contextEntry(message, deps.config);
   const remembered = await rememberContext(deps, scope, chatId, contextMessage);
 
   // Recorded first, then decided from the history that was already there.
-  const address = resolveWake(message, deps.config, remembered.preceding);
-  if (owner && !edited && deps.config.batchWindowMs > 0 && isGroupChat(message)) {
+  const address = workCommand
+    ? { addressed: true, how: "command" as const, command: "github", silence: null }
+    : resolveWake(message, deps.config, remembered.preceding);
+  if (!workCommand && owner && !edited && deps.config.batchWindowMs > 0 && isGroupChat(message)) {
     return handleBatched(deps, { update, message, chatId, threadId, scope, address, remembered, now });
   }
   if (!address.addressed || !address.how) {
