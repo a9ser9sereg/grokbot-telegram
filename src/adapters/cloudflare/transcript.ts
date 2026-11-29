@@ -79,7 +79,8 @@ export async function handleTranscriptFetch(storage: DoStorage, request: Request
     return Response.json({ ok: false, error: "unknown_op" }, { status: 400 });
   }
   const floor = (await storage.get<number>(FLOOR_KEY)) ?? 0;
-  if (typeof body.message.message_id === "number" && body.message.message_id <= floor) {
+  const origin = body.message.in_reply_to_message_id ?? body.message.message_id;
+  if (typeof origin === "number" && origin <= floor) {
     // A late delivery of something older than the owner's reset.
     return Response.json({ ok: true, prior: [], preceding: [] });
   }

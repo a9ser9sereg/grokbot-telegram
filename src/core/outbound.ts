@@ -60,6 +60,7 @@ export async function handleSend(request: Request, deps: AppDeps): Promise<Respo
     final,
     requestedWakeId,
     idempotencyKey,
+    replyTo,
     disableNotification: typeof body.disable_notification === "boolean" ? body.disable_notification : null,
     items: parts.map((part, index) => ({
       transcript: part,
@@ -193,6 +194,7 @@ export async function handleSendFile(request: Request, deps: AppDeps): Promise<R
     final,
     requestedWakeId,
     idempotencyKey,
+    replyTo,
     disableNotification: typeof disable === "boolean" ? disable : null,
     items: [{
       transcript: cleanCaption ? `[file: ${filename}] ${cleanCaption}` : `[file: ${filename}]`,
@@ -284,6 +286,7 @@ interface SendPlan {
   final: boolean;
   requestedWakeId: string | null;
   idempotencyKey: string | null;
+  replyTo: number | null;
   disableNotification: boolean | null;
   items: SendItem[];
 }
@@ -316,6 +319,18 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   const scope = scopeKey(chatId, typeof threadId === "number" ? threadId : null);
   const messageIds: number[] = [];
   for (const item of items) {
+    if (deps.config.openaiModel && auth.wakeId && plan.replyTo !== null &&
+        plan.replyTo <= await deps.store.contextFloor(chatId)) {
+      if (sendKey) {
+        if (messageIds.length > 0) {
+          await deps.store.finishSend(sendKey, { state: "ambiguous", message_ids: messageIds }, deps.now(), sendTtlMs);
+        } else {
+          await deps.store.releaseSend(sendKey);
+        }
+      }
+      await deps.typing.stop(scope, auth.wakeId).catch(() => undefined);
+      return json(409, { ok: false, error: "wake_closed" });
+    }
     const sent = await item.send(silent);
     if (!sent.ok) {
       const ambiguous = sent.ambiguous === true;
@@ -339,7 +354,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
       }
       // Typing stays on: the answer did not get through. Anything that did clear typing on the clients.
       if (messageIds.length > 0) {
-        await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds);
+        await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds, plan.replyTo);
         await afterMessage(deps, scope, auth.wakeId);
       }
       return json(502, {
@@ -358,7 +373,8 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   // Recorded before anything else, so a repeat is answered with already_sent even if finishing up fails.
   if (sendKey) {
     try {
-      await deps.store.finishSend(sendKey, { state: "sent", message_ids: messageIds }, deps.now(), sendTtlMs);
+      const sentAt = deps.now();
+      await deps.store.finishSend(sendKey, { state: "sent", message_ids: messageIds, sent_at: sentAt }, sentAt, sendTtlMs);
     } catch (err) {
       // The claim stays pending, so a repeat is refused rather than resent.
       deps.log({ event: "send_record_failed", chat_id: chatId, error: err instanceof Error ? err.name : "error" });
@@ -387,7 +403,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
     await afterMessage(deps, scope, auth.wakeId);
   }
 
-  await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds);
+  await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds, plan.replyTo);
   deps.log({ event: "send", chat_id: chatId, parts: items.length, final, silent, wake_id: auth.wakeId });
   return json(200, { ok: true, message_ids: messageIds });
 }
@@ -403,8 +419,18 @@ async function recordTranscript(
   threadId: number | "invalid" | null,
   parts: readonly string[],
   messageIds: readonly number[],
+  replyTo: number | null,
 ): Promise<void> {
-  if (!deps.config.sharedTranscript || !deps.transcript || messageIds.length === 0) return;
+  const shared = deps.config.sharedTranscript ? deps.transcript : null;
+  if (deps.config.openaiModel && replyTo !== null) {
+    try {
+      if (replyTo <= await deps.store.contextFloor(chatId)) return;
+    } catch {
+      deps.log({ event: "local_transcript_failed", chat_id: chatId });
+      return;
+    }
+  }
+  if ((!shared && !deps.config.openaiModel) || messageIds.length === 0) return;
   const thread = typeof threadId === "number" ? threadId : null;
   const date = Math.floor(deps.now() / 1000);
   for (let index = 0; index < messageIds.length; index += 1) {
@@ -420,14 +446,21 @@ async function recordTranscript(
     });
     if (!entry) continue;
     try {
-      await deps.transcript.push(scope, entry, TRANSCRIPT_LIMIT);
+      if (deps.config.openaiModel) {
+        if (replyTo !== null) entry.in_reply_to_message_id = replyTo;
+        await deps.store.pushContext(scope, entry, deps.config.contextLimit);
+      }
+    } catch {
+      deps.log({ event: "local_transcript_failed", chat_id: chatId });
+    }
+    try {
+      if (shared) await shared.push(scope, entry, TRANSCRIPT_LIMIT);
     } catch (err) {
       deps.log({
         event: "transcript_failed",
         chat_id: chatId,
         error: err instanceof Error ? err.name : "error",
       });
-      return;
     }
   }
 }

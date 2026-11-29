@@ -1,6 +1,7 @@
 import { buildDeps, type AppDeps } from "../../core/deps.js";
 import { handleHealth, handleRequest } from "../../core/handler.js";
 import { finishForward } from "../../core/inbound.js";
+import { writeDeliveredJournal, type JournalEntry } from "../../core/journal.js";
 import { answerWithOpenAI } from "../../core/openai.js";
 import type { WakeEvent } from "../../core/types.js";
 import { json } from "../../core/http.js";
@@ -10,11 +11,13 @@ import { createDurableTranscript, SharedTranscript } from "./transcript.js";
 
 export { ChatSession, SharedTranscript };
 
+type QueueWork = WakeEvent | { journal: JournalEntry };
+
 export interface CfEnv extends Record<string, unknown> {
   CHAT_SESSION?: DoNamespace;
   /** Shared transcript. Not the SHARED_TRANSCRIPT env flag. See wrangler.toml. */
   TRANSCRIPT?: DoNamespace;
-  OPENAI_QUEUE?: { send(wake: WakeEvent): Promise<void> };
+  OPENAI_QUEUE?: { send(work: QueueWork): Promise<void> };
 }
 
 export interface CfContext {
@@ -54,6 +57,7 @@ function cloudflareDeps(env: CfEnv, waitUntil: CfContext["waitUntil"], session: 
     transcript: env.TRANSCRIPT ? createDurableTranscript(env.TRANSCRIPT) : null,
     waitUntil,
     enqueueOpenAI: queue ? wake => queue.send(wake) : undefined,
+    enqueueJournal: queue ? journal => queue.send({ journal }) : undefined,
   });
   noteMissingTranscript(deps, env);
   if (deps.config.openaiModel && !queue) deps.config.problems.push("OPENAI_QUEUE");
@@ -66,10 +70,17 @@ function noteMissingTranscript(deps: AppDeps, env: CfEnv): void {
 }
 
 const worker = {
-  async queue(batch: { messages: readonly { body: WakeEvent }[] }, env: CfEnv, ctx: CfContext): Promise<void> {
+  async queue(batch: { messages: readonly { body: QueueWork; retry(options: { delaySeconds: number }): void }[] }, env: CfEnv, ctx: CfContext): Promise<void> {
     if (!env.CHAT_SESSION) throw new Error("durable_object_not_configured");
     const deps = cloudflareDeps(env, promise => ctx.waitUntil(promise), env.CHAT_SESSION);
-    for (const { body: wake } of batch.messages) {
+    for (const message of batch.messages) {
+      if ("journal" in message.body) {
+        const status = await writeDeliveredJournal(deps, message.body.journal);
+        if (status === "retry") message.retry({ delaySeconds: 30 });
+        deps.log({ event: "journal", status });
+        continue;
+      }
+      const wake = message.body;
       const now = deps.now();
       const ttl = Date.parse(wake.reply.expires_at) - now;
       if (ttl <= 0 || await deps.store.isWakeClosed(wake.reply.wake_id, now)) continue;

@@ -53,6 +53,7 @@ export interface TelegramMessage {
   is_automatic_forward?: boolean;
   sender_chat?: TelegramChat;
   reply_to_message?: TelegramMessage;
+  quote?: { text?: string };
   forward_origin?: unknown;
   forward_date?: number;
   forward_from?: TelegramUser;
@@ -107,6 +108,7 @@ export interface ContextMessage {
   date: number | null;
   message_thread_id: number | null;
   from: PublicUser | null;
+  in_reply_to_message_id?: number;
   /**
    * Inbound file refs kept in the transcript so a later wake can sign
    * download URLs. Never copied into short_term as-is (file_id stays internal).
@@ -139,6 +141,7 @@ export interface BatchMessage {
   files: WakeFile[];
   forward_origin: ForwardOrigin | null;
   reply_to_message_id: number | null;
+  quoted_text?: string;
   media_group_id?: string | null;
 }
 

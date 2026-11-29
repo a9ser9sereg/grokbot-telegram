@@ -12,6 +12,8 @@ export interface Config {
   telegramBotId: string | null;
   openaiModel: string;
   openaiApiKey: string;
+  vaultRepo: string;
+  vaultToken: string;
   grokWebhookUrl: string;
   grokWebhookSenderKey: string;
   replyTokenSecret: string;
@@ -233,6 +235,10 @@ export function loadConfig(env: EnvSource): Config {
     pathPrefix = pathPrefix.replace(/\/+$/, "");
   }
   const problems: string[] = [];
+  if (openaiModel && readBool(env, "VAULT_JOURNAL_REQUIRED")) {
+    if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(readString(env, "VAULT_GITHUB_REPO"))) problems.push("VAULT_GITHUB_REPO");
+    if (!readString(env, "VAULT_GITHUB_TOKEN")) problems.push("VAULT_GITHUB_TOKEN");
+  }
   const webhookSecret = readString(env, "TELEGRAM_WEBHOOK_SECRET");
   if (webhookSecret && !isValidWebhookSecret(webhookSecret)) problems.push("TELEGRAM_WEBHOOK_SECRET");
   const replySecret = readString(env, "REPLY_TOKEN_SECRET");
@@ -266,7 +272,10 @@ export function loadConfig(env: EnvSource): Config {
   if (rejectedPeerIds.length > 0) problems.push("PEER_BOT_IDS");
   const rejectedAmbient: string[] = [];
   const wakeOnAnyFrom = new Set(parseIdList(readString(env, "WAKE_ON_ANY_FROM"), rejectedAmbient));
-  if (rejectedAmbient.length > 0) problems.push("WAKE_ON_ANY_FROM");
+  if (rejectedAmbient.length > 0 ||
+      (openaiModel && readBool(env, "VAULT_JOURNAL_REQUIRED") && wakeOnAnyFrom.size === 0)) {
+    problems.push("WAKE_ON_ANY_FROM");
+  }
   return {
     telegramBotToken: token,
     telegramWebhookSecret: isValidWebhookSecret(webhookSecret) ? webhookSecret : "",
@@ -274,6 +283,8 @@ export function loadConfig(env: EnvSource): Config {
     telegramBotId: /^\d+$/.test(botId) ? botId : null,
     openaiModel,
     openaiApiKey: readString(env, "OPENAI_API_KEY"),
+    vaultRepo: readString(env, "VAULT_GITHUB_REPO"),
+    vaultToken: readString(env, "VAULT_GITHUB_TOKEN"),
     grokWebhookUrl,
     grokWebhookSenderKey: readString(env, "GROK_WEBHOOK_SENDER_KEY"),
     replyTokenSecret: replySecret.length >= MIN_REPLY_SECRET_LENGTH ? replySecret : "",

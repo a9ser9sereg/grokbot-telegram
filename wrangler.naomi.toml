@@ -22,7 +22,8 @@ queue = "tg-bridge-naomi"
 [[queues.consumers]]
 queue = "tg-bridge-naomi"
 max_batch_size = 1
-max_retries = 0
+max_concurrency = 1
+max_retries = 3
 
 [vars]
 WAKE_ALL_NAMES = "вы=,вас=,вам=,вами=,ваш*,все=,всех=,всем=,всеми=,девочки,девочк*,команда,вашего=,вашему=,ваших=,вашим=,вашими=,вашей=,вашем=,вашу=,ваша=,ваше=,ваши="
@@ -35,6 +36,7 @@ PEER_BOT_USERNAMES = "helengrog_bot,embergrog_bot,lianagrog_bot"
 BOT_DISPLAY_NAME = "Наоми"
 TELEGRAM_BOT_USERNAME = "naomichatgpt_bot"
 OPENAI_MODEL = "gpt-4.1-mini"
+VAULT_JOURNAL_REQUIRED = "true"
 FORWARD_FAILURE_TEXT = "Наоми не смогла ответить. Попробуй ещё раз."
 PEER_BOT_IDS = "9262578043,9025509104,9262945812"
 BATCH_WINDOW_SECONDS = "4"

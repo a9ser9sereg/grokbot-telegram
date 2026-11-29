@@ -30,6 +30,8 @@ export interface Store {
   ): Promise<{ allowed: boolean; count: number }>;
   /** Returns the previous buffer, capped at `limit`, not including `message`. */
   pushContext(scopeKey: string, message: ContextMessage, limit: number): Promise<ContextMessage[]>;
+  readContext(scopeKey: string): Promise<ContextMessage[]>;
+  contextFloor(chatId: string): Promise<number>;
   /** The active wakes in one chat (and forum topic), or null when none. */
   getTyping(scopeKey: string): Promise<TypingScope | null>;
   setTyping(scopeKey: string, scope: TypingScope | null): Promise<void>;
@@ -40,6 +42,7 @@ export interface Store {
    */
   claimSend(key: string, now: number, ttlMs: number): Promise<SendRecord | null>;
   /** Record how a claimed send ended. Kept for `ttlMs` (the reply token's remaining life). */
+  readSend(key: string, now: number): Promise<SendRecord | null>;
   finishSend(key: string, record: SendRecord, now: number, ttlMs: number): Promise<void>;
   /** Drop a claim after a send that definitely did not go out, so it can be tried again. */
   releaseSend(key: string): Promise<void>;
@@ -64,7 +67,7 @@ export interface Store {
    * Forget this chat's local context and bursts (owner reset). Returns the wake
    * ids of bursts that had already started a reaction, so the caller can stop them.
    */
-  resetChat(chatId: string): Promise<{ cancelledWakeIds: string[] }>;
+  resetChat(chatId: string, floorMessageId?: number): Promise<{ cancelledWakeIds: string[] }>;
 }
 
 /**
@@ -76,6 +79,7 @@ export interface Store {
 export interface SendRecord {
   state: "pending" | "sent" | "ambiguous";
   message_ids: number[];
+  sent_at?: number;
 }
 
 export function normalizeSendRecord(value: unknown): SendRecord | null {
@@ -85,7 +89,11 @@ export function normalizeSendRecord(value: unknown): SendRecord | null {
   const ids = Array.isArray(record.message_ids)
     ? record.message_ids.filter((id): id is number => typeof id === "number")
     : [];
-  return { state: record.state, message_ids: ids };
+  return {
+    state: record.state,
+    message_ids: ids,
+    ...(typeof record.sent_at === "number" && Number.isFinite(record.sent_at) ? { sent_at: record.sent_at } : {}),
+  };
 }
 
 export function scopeKey(chatId: string, threadId: number | null): string {
@@ -147,6 +155,7 @@ export class MemoryStore implements Store {
   private readonly messages = new Map<string, number>();
   private readonly buckets = new Map<string, Bucket>();
   private readonly contexts = new Map<string, ContextMessage[]>();
+  private readonly floors = new Map<string, number>();
   private readonly typing = new Map<string, TypingScope>();
   private readonly closedWakes = new Map<string, number>();
   private readonly sends = new Map<string, { until: number; record: SendRecord }>();
@@ -195,6 +204,8 @@ export class MemoryStore implements Store {
   }
 
   async pushContext(key: string, message: ContextMessage, limit: number): Promise<ContextMessage[]> {
+    const floor = this.floors.get(chatIdFromScope(key)) ?? 0;
+    if ((message.in_reply_to_message_id ?? message.message_id) <= floor) return [];
     const previous = this.contexts.get(key) ?? [];
     const prior = freshContext(previous, message, limit);
     // Re-insert so Map order is least recently used first, then evict.
@@ -206,6 +217,14 @@ export class MemoryStore implements Store {
       this.contexts.delete(oldest);
     }
     return prior;
+  }
+
+  async readContext(key: string): Promise<ContextMessage[]> {
+    return structuredClone(this.contexts.get(key) ?? []);
+  }
+
+  async contextFloor(chatId: string): Promise<number> {
+    return this.floors.get(chatId) ?? 0;
   }
 
   async getTyping(key: string): Promise<TypingScope | null> {
@@ -251,6 +270,11 @@ export class MemoryStore implements Store {
     return null;
   }
 
+  async readSend(key: string, now: number): Promise<SendRecord | null> {
+    const existing = this.sends.get(key);
+    return existing && existing.until > now ? structuredClone(existing.record) : null;
+  }
+
   async finishSend(key: string, record: SendRecord, now: number, ttlMs: number): Promise<void> {
     this.sends.set(key, { until: now + ttlMs, record: structuredClone(record) });
   }
@@ -288,7 +312,16 @@ export class MemoryStore implements Store {
     return result;
   }
 
-  async resetChat(chatId: string): Promise<{ cancelledWakeIds: string[] }> {
+  async resetChat(chatId: string, floorMessageId?: number): Promise<{ cancelledWakeIds: string[] }> {
+    if (floorMessageId !== undefined) {
+      if (floorMessageId <= (this.floors.get(chatId) ?? 0)) return { cancelledWakeIds: [] };
+      this.floors.delete(chatId);
+      this.floors.set(chatId, floorMessageId);
+      if (this.floors.size > MAX_MEMORY_SCOPES) {
+        const oldest = this.floors.keys().next().value;
+        if (oldest !== undefined) this.floors.delete(oldest);
+      }
+    }
     const prefix = `chat:${chatId}:thread:`;
     const cancelledWakeIds: string[] = [];
     for (const key of [...this.contexts.keys()]) {

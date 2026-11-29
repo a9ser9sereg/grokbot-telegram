@@ -280,7 +280,13 @@ async function rememberContext(
       contextMessage,
       Math.min(deps.config.contextLimit, TRANSCRIPT_LIMIT),
     );
-    return { shortTerm: recorded.prior, preceding: recorded.preceding };
+    if (!deps.config.openaiModel) return { shortTerm: recorded.prior, preceding: recorded.preceding };
+    const floor = await deps.store.contextFloor(chatId);
+    const shortTerm = [...new Map([...local, ...recorded.prior].map(item => [item.message_id, item])).values()]
+      .filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor)
+      .sort((left, right) => left.message_id - right.message_id)
+      .slice(-deps.config.contextLimit);
+    return { shortTerm, preceding: recorded.preceding.filter(item => item.message_id > floor) };
   } catch (err) {
     deps.log({
       event: "transcript_failed",
@@ -382,6 +388,7 @@ export async function finishForward(deps: AppDeps, wake: WakeEvent, forwarded: F
   if (await deps.store.isWakeClosed(wakeId, deps.now())) return;
   const scope = scopeKey(chatId, threadId);
   await deps.typing.stop(scope, wakeId).catch(() => undefined);
+  if (deps.config.openaiModel && wake.message.message_id <= await deps.store.contextFloor(chatId)) return;
   // deliverWake runs once per wake (update_id is deduped first), so this line is sent at most once.
   if (!deps.config.forwardFailureText) return;
   let text = deps.config.forwardFailureText;
@@ -420,7 +427,7 @@ async function handleReset(
   chatId: string,
   scope: string,
 ): Promise<Response> {
-  const local = await deps.store.resetChat(chatId);
+  const local = await deps.store.resetChat(chatId, deps.config.openaiModel ? message.message_id : undefined);
   let applied = true;
   if (deps.config.sharedTranscript && deps.transcript) {
     try {

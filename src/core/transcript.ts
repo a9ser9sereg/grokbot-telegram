@@ -113,6 +113,9 @@ export function normalizeTranscriptMessage(value: unknown): TranscriptEntry | nu
       : null,
     from: normalizeUser(raw.from),
   };
+  if (typeof raw.in_reply_to_message_id === "number" && Number.isSafeInteger(raw.in_reply_to_message_id)) {
+    entry.in_reply_to_message_id = raw.in_reply_to_message_id;
+  }
   if (raw.forwarded === true) entry.forwarded = true;
   if (typeof raw.reply_to_bot_id === "string" && /^[0-9]{1,20}$/.test(raw.reply_to_bot_id)) {
     entry.reply_to_bot_id = raw.reply_to_bot_id;
@@ -207,7 +210,9 @@ export class MemoryTranscript implements Transcript {
   }
 
   async push(scopeKey: string, message: TranscriptEntry, limit: number): Promise<TranscriptRecord> {
-    if (message.message_id <= (this.floors.get(chatIdFromScope(scopeKey)) ?? 0)) return { prior: [], preceding: [] };
+    if ((message.in_reply_to_message_id ?? message.message_id) <= (this.floors.get(chatIdFromScope(scopeKey)) ?? 0)) {
+      return { prior: [], preceding: [] };
+    }
     const { prior, preceding, next } = applyTranscriptPush(this.scopes.get(scopeKey) ?? [], message, limit);
     this.scopes.delete(scopeKey);
     this.scopes.set(scopeKey, next);

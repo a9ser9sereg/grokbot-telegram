@@ -81,6 +81,8 @@ export async function handleDoFetch(
       return Response.json(await claimMessage(storage, body));
     case "rate":
       return Response.json(await rate(storage, body));
+    case "context.floor":
+      return Response.json({ floor: (await storage.get<number>("context-floor")) ?? 0 });
     case "context":
       return Response.json(await context(storage, body));
     case "typing.get":
@@ -97,6 +99,11 @@ export async function handleDoFetch(
       return Response.json(await wakeClose(storage, body));
     case "wake.closed":
       return Response.json(await wakeClosed(storage, body));
+    case "send.read": {
+      const existing = await storage.get<StoredSend>(`send:${body.sendKey}`);
+      const record = existing && existing.until > (body.now ?? Date.now()) ? existing.record : null;
+      return Response.json({ record });
+    }
     case "send.claim":
       return Response.json(await sendClaim(storage, body));
     case "send.finish":
@@ -258,6 +265,8 @@ async function rate(storage: DoStorage, body: DoOp): Promise<{ allowed: boolean;
 async function context(storage: DoStorage, body: DoOp): Promise<{ prior: ContextMessage[] }> {
   const key = `ctx:${body.scopeKey ?? ""}`;
   const limit = body.limit ?? 10;
+  if (body.message && (body.message.in_reply_to_message_id ?? body.message.message_id) <=
+      ((await storage.get<number>("context-floor")) ?? 0)) return { prior: [] };
   const previous = (await storage.get<ContextMessage[]>(key)) ?? [];
   const prior = body.message ? freshContext(previous, body.message, limit) : previous.slice(-limit);
   if (body.message) {
@@ -325,6 +334,10 @@ async function chatReset(storage: DoStorage, body: DoOp): Promise<{ cancelledWak
   const chatId = body.chatId;
   const cancelledWakeIds: string[] = [];
   if (!chatId) return { cancelledWakeIds };
+  if (body.messageId !== undefined) {
+    if (body.messageId <= ((await storage.get<number>("context-floor")) ?? 0)) return { cancelledWakeIds };
+    await storage.put("context-floor", body.messageId);
+  }
   const scopePrefix = `chat:${chatId}:thread:`;
   for (const key of (await storage.list<unknown>({ prefix: `ctx:${scopePrefix}`, limit: 1000 })).keys()) {
     await storage.delete(key);
