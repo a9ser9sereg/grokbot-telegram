@@ -1,6 +1,7 @@
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
+import { takeQuoted } from "./document-request.js";
 import { cleanText } from "./text.js";
 import type { WakeEvent } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
@@ -26,18 +27,6 @@ export function wordDocumentRequest(config: Config, text: string, privateChat: b
     ? addressee === `@${config.telegramBotUsername.toLowerCase()}` || addressee === "наоми" || addressee === "naomi"
     : privateChat;
   return addressed && REQUEST.test(body);
-}
-
-function takeQuoted(input: string): { content: string; rest: string } | null {
-  const open = input[0];
-  if (open !== "«" && open !== '"') return null;
-  const close = open === "«" ? "»" : open;
-  let depth = 1;
-  for (let i = 1; i < input.length; i += 1) {
-    if (open !== close && input[i] === open) depth += 1;
-    if (input[i] === close && --depth === 0) return { content: input.slice(1, i), rest: input.slice(i + 1).trim() };
-  }
-  return null;
 }
 
 function parseWordBrief(brief: string): { draft: WordDraft } | { topic: string } | null {
