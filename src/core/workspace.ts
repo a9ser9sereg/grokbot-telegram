@@ -2,7 +2,7 @@ import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
 import { journalLine } from "./journal.js";
 import { cleanText } from "./text.js";
-import type { WakeEvent } from "./types.js";
+import type { TelegramMessage, WakeEvent } from "./types.js";
 
 export const WORKSPACE_GITHUB_COMMAND = "naomi:workspace:github";
 export const WORKSPACE_READ_HEADER = "GitHub · чтение файла";
@@ -14,6 +14,29 @@ const SHA = /^[a-f0-9]{40}$/i;
 const WAKE = /^[a-f0-9-]{36}$/i;
 const MAX_FILE = 96 * 1024;
 const USAGE = "Используй /github read репозиторий путь или /github edit репозиторий путь, затем с новой строки исходный фрагмент и ещё с новой строки его замену.";
+
+export function reservedWorkspaceText(text: string): boolean {
+  return COMMAND.test(cleanText(text));
+}
+
+export function workspaceReplyLabel(parent: TelegramMessage): string | null {
+  const text = parent.text ?? parent.caption ?? "";
+  if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
+  if (reservedWorkspaceText(text)) return "Команда GitHub";
+  return null;
+}
+
+export function sanitizeWorkspaceReply(message: TelegramMessage): TelegramMessage {
+  const parent = message.reply_to_message;
+  if (!parent) return message;
+  const label = workspaceReplyLabel(parent);
+  if (!label) return message;
+  return {
+    ...message,
+    reply_to_message: { ...parent, text: label, caption: undefined },
+    quote: message.quote && { ...message.quote, text: label },
+  };
+}
 
 export function workspaceCommand(config: Config, text: string, privateChat: boolean): boolean {
   if (!config.openaiModel || !OWNER.test(config.workspaceGitHubOwner)) return false;

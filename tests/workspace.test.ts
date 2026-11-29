@@ -40,6 +40,8 @@ it("lets the Telegram owner read a UTF-8 document in the group without sending i
 
 it("commits an exact replacement on a separate branch and reads the returned commit back", async () => {
   let branch: string | undefined;
+  const longReplacement = "字".repeat(2450);
+  const expected = updated.replace(replacement, longReplacement);
   const mock = createFetchMock(call => {
     if (call.url === repo) return Response.json({ full_name: "example/english", default_branch: "main" });
     if (call.url === `${repo}/commits/main`) return Response.json({ sha: base });
@@ -53,14 +55,17 @@ it("commits an exact replacement on a separate branch and reads the returned com
     if (call.url === fileUrl && call.method === "PUT") {
       const body = call.body as { content: string };
       expect(body).toMatchObject({ sha: fileSha, branch });
-      expect(Buffer.from(body.content, "base64").toString()).toBe("\uFEFF" + updated);
+      expect(Buffer.from(body.content, "base64").toString()).toBe("\uFEFF" + expected);
       return Response.json({ commit: { sha: commit } });
     }
-    if (call.url === `${fileUrl}?ref=${commit}`) return file(updated);
+    if (call.url === `${fileUrl}?ref=${commit}`) return file(expected);
     return defaultResponse(call, 1);
   });
   const app = createTestApp({ env: testEnv(auth), fetchImpl: mock.fetchImpl });
-  const message = groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}` });
+  const message = groupUpdate({
+    text: `/github@testbot edit english ${path}\n${old}\n${longReplacement}`,
+    replyTo: { message_id: 10, text: "前".repeat(3700) },
+  });
   await postUpdate(app.deps, app.tasks, message);
   await postUpdate(app.deps, app.tasks, message);
   expect(mock.calls.filter(call => call.method === "PUT")).toHaveLength(1);
@@ -73,6 +78,8 @@ it.each([
   groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, edited: true }),
   groupUpdate({ text: `/github@testbot read english ${path}`, chatId: -501 }),
   dmUpdate(`/github\u200B read english ${path}`),
+  dmUpdate(`/github read english ${path}`, 1, { via_bot: { id: 5, is_bot: true, first_name: "Inline" } }),
+  dmUpdate(`/github read english ${path}`, 1, { is_from_offline: true }),
   dmUpdate(`/github read ../ ${path}`),
   dmUpdate(`/github edit english .github/workflows/test.yml\n${old}\n${replacement}`),
 ])("does not reach GitHub for invalid or unauthorized commands", async message => {
@@ -128,4 +135,17 @@ it("does not create a GitHub branch after a conversation reset during the read",
   await postUpdate(app.deps, app.tasks, groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}` }));
   expect(mock.calls.some(call => call.url === `${fileUrl}?ref=${base}`)).toBe(true);
   expect(mock.calls.filter(call => call.url.startsWith(repo)).map(call => call.method)).toEqual(["GET", "GET", "GET"]);
+});
+
+it("never forwards an unaddressed group command into the bot's later context", async () => {
+  const app = createTestApp({ env: testEnv(auth) });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: `/github edit english ${path}\n${old}\n${replacement}` }));
+  expect(app.calls).toHaveLength(0);
+  expect(await app.deps.store.readContext(scopeKey("-500", null))).toEqual([]);
+});
+
+it("lets the owner reset the private workspace even with a group-only general allowlist", async () => {
+  const app = createTestApp({ env: testEnv({ ...auth, ALLOWLIST_USER_IDS: "", ALLOWLIST_CHAT_IDS: "-500" }) });
+  await postUpdate(app.deps, app.tasks, dmUpdate("/new"));
+  expect(await app.deps.store.contextFloor("42")).toBe(11);
 });

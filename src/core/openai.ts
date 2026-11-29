@@ -34,8 +34,12 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   if (await deps.store.isWakeClosed(wake.reply.wake_id, deps.now())) {
     return { ok: true, status: 200, reason: "wake_closed", ambiguous: false };
   }
-  const workspace = wake.command === WORKSPACE_GITHUB_COMMAND && Date.parse(wake.reply.expires_at) > deps.now()
-    ? await answerWorkspace(deps, wake) : null;
+  const workspaceWake = wake.command === WORKSPACE_GITHUB_COMMAND;
+  if (workspaceWake && !(Date.parse(wake.reply.expires_at) > deps.now())) {
+    return { ok: true, status: 200, reason: "workspace_expired", ambiguous: false };
+  }
+  const workspace = workspaceWake ? await answerWorkspace(deps, wake) : null;
+  if (workspaceWake && !workspace) return failed(0, "workspace_rejected");
   let text: string;
   let journal: Pick<JournalEntry, "request" | "summary"> | undefined;
   if (workspace) {

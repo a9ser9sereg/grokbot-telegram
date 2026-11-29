@@ -51,6 +51,8 @@ export interface TelegramMessage {
   message_thread_id?: number;
   is_topic_message?: boolean;
   is_automatic_forward?: boolean;
+  is_from_offline?: boolean;
+  via_bot?: TelegramUser;
   sender_chat?: TelegramChat;
   reply_to_message?: TelegramMessage;
   quote?: { text?: string };

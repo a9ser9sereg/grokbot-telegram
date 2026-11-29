@@ -18,12 +18,10 @@ import type {
 } from "./types.js";
 import { SCHEMA_VERSION } from "./types.js";
 import { encodeWakeBody } from "./grok.js";
-import { WORKSPACE_READ_HEADER } from "./workspace.js";
+import { workspaceReplyLabel } from "./workspace.js";
 
 function replyText(parent: TelegramMessage, quote?: string): string {
-  const text = messageText(parent);
-  if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
-  return typeof quote === "string" ? quote : text;
+  return workspaceReplyLabel(parent) ?? (typeof quote === "string" ? quote : messageText(parent));
 }
 
 export const MESSAGE_TEXT_LIMIT = 4000;
