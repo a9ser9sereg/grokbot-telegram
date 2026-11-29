@@ -251,12 +251,17 @@ function voiceFileId(url: string | null): string | null {
 /** A reply can refer to the same Telegram row after its media has been replaced. */
 function withoutSupersededVoice(wake: WakeEvent, history: WakeEvent["short_term"]): WakeEvent["short_term"] {
   const quotedFiles = new Map<number, string | null>();
+  const observe = (messageId: number, fileId: string | null) => {
+    // One conflicting or unknown revision is enough to rule out cached speech.
+    const conflict = quotedFiles.has(messageId) && quotedFiles.get(messageId) !== fileId;
+    quotedFiles.set(messageId, conflict ? null : fileId);
+  };
   const reply = wake.message.reply_to;
   const primaryVoice = reply?.files.find(file => file.kind === "voice");
-  if (reply && primaryVoice) quotedFiles.set(reply.message_id, voiceFileId(primaryVoice.download_url));
+  if (reply && primaryVoice) observe(reply.message_id, voiceFileId(primaryVoice.download_url));
   for (const turn of wake.batch?.messages ?? []) {
     if (turn.reply_to_message_id !== null && turn.quoted_voice_file_id) {
-      quotedFiles.set(turn.reply_to_message_id, turn.quoted_voice_file_id);
+      observe(turn.reply_to_message_id, turn.quoted_voice_file_id);
     }
   }
   return history.map(item => {

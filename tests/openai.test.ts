@@ -448,3 +448,34 @@ it.each([34, 36])("takes a fresh reset floor after saving speech (floor %s)", as
     expect(JSON.stringify(request[0]?.body)).not.toContain("Тема до сброса");
   }
 });
+
+it("suppresses a retained transcription when replies in one batch quote conflicting versions", async () => {
+  const mock = createFetchMock(call => {
+    if (call.url.endsWith("/getFile")) return new Response(null, { status: 503 });
+    if (call.url.endsWith("/responses")) return modelReply("Не удалось получить голосовое.");
+    return defaultResponse(call, 1);
+  });
+  const { deps } = createTestApp({ env: naomiEnv(), fetchImpl: mock.fetchImpl });
+  const old = {
+    message_id: 31, text: "[voice]", voice_text: "Старый вариант записи", date: NOW / 1000,
+    message_thread_id: null, from: null,
+    files: [{ kind: "voice", file_id: "voice_old", size: 4, file_name: null,
+      mime_type: null, height: null, width: null, duration: 2 }],
+  };
+  await deps.store.pushContext(scopeKey("-500", null), old, 20);
+  const primary = groupUpdate({ text: "Наоми, поясни.", updateId: 4,
+    replyTo: { message_id: 31, voice: { file_id: "voice_new", file_size: 4 } } }).message!;
+  const second = groupUpdate({ text: "Я про эту запись.", updateId: 5,
+    replyTo: { message_id: 31, voice: { file_id: "voice_old", file_size: 4 } } }).message!;
+  const wake = await buildWakeEvent({ config: deps.config, message: primary, updateId: 4, edited: false,
+    addressedHow: "name", command: null, shortTerm: [old], nowMs: NOW, burst: [primary, second] });
+  await answerWithOpenAI(deps, wake!);
+  const request = mock.calls.find(call => call.url.endsWith("/responses"))!.body as {
+    input: { content: { text: string }[] }[];
+  };
+  const payload = request.input[0]!.content[0]!.text;
+  expect(payload).not.toMatch(/Старый вариант записи|voice_(old|new)/);
+  expect(JSON.parse(payload)).toMatchObject({
+    current: [{ reply_to: { message_id: 31 } }, { reply_to: { message_id: 31 } }],
+  });
+});
