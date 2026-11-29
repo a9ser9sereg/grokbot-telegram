@@ -1,4 +1,4 @@
-import { messageText, replyToBot, senderUser, topicThreadId } from "./address.js";
+import { isReplyToBot, messageText, replyToBot, senderUser, topicThreadId } from "./address.js";
 import { trimMessage, type Burst, type BurstItem } from "./burst.js";
 import { isForwarded } from "./forward.js";
 import { isResetRequest, RESET_REACTION } from "./reset.js";
@@ -10,6 +10,7 @@ import { documentRequestLabel } from "./document-request.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
 import { WEB_SEARCH_COMMAND, webSearchRequest } from "./web-search.js";
+import { EXCEL_CELLS_COMMAND, excelCellsCommand } from "./excel-cells.js";
 import { EXCEL_DOCUMENT_COMMAND, excelDocumentRequest } from "./excel-document.js";
 import { WORD_DOCUMENT_COMMAND, wordDocumentRequest } from "./word-document.js";
 import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner, workspaceQuoted } from "./workspace.js";
@@ -94,7 +95,9 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
-  const message = sanitizeWorkspaceReply(incoming);
+  const cellsCommand = excelCellsCommand(deps.config, messageText(incoming), incoming.chat.type === "private",
+    isReplyToBot(incoming, deps.config));
+  const message = sanitizeWorkspaceReply(incoming, cellsCommand);
   const chatId = String(message.chat.id);
   const sender = senderUser(message);
   const userId = sender ? String(sender.id) : null;
@@ -123,7 +126,8 @@ async function handleClaimedUpdate(
 
   const privateChat = message.chat.type === "private";
   const ownText = message.text ?? "";
-  const directCommand = webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
+  const directCommand = cellsCommand ? EXCEL_CELLS_COMMAND
+    : webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
     : wordDocumentRequest(deps.config, ownText, privateChat) ? WORD_DOCUMENT_COMMAND
     : excelDocumentRequest(deps.config, ownText, privateChat) ? EXCEL_DOCUMENT_COMMAND
     : workspaceCommand(deps.config, ownText, privateChat) ? WORKSPACE_GITHUB_COMMAND : null;
@@ -133,7 +137,8 @@ async function handleClaimedUpdate(
   const privateWorkspaceOwner = privateChat && workspaceOwner(deps.config, userId) &&
     workspaceChat(deps.config, message.chat.type, chatId, userId);
   const resetRequest = !edited && !isForwarded(message) && isResetRequest(message, deps.config.telegramBotUsername);
-  if (workCommand && !workspaceChat(deps.config, message.chat.type, chatId, userId)) return json(200, { ok: true });
+  if (workCommand && (!workspaceChat(deps.config, message.chat.type, chatId, userId) ||
+      (cellsCommand && !workspaceOwner(deps.config, userId)))) return json(200, { ok: true });
   if (!isAllowlisted(userId, chatId, deps.config) &&
       !(privateWorkspaceOwner && (workCommand || (deps.config.workspaceGitHubOwner && resetRequest)))) {
     deps.log({
@@ -158,10 +163,13 @@ async function handleClaimedUpdate(
     deps.log({ event: "update_dropped", reason: "duplicate", update_id: update.update_id });
     return json(200, { ok: true });
   }
+  const commandText = cellsCommand ? messageText(message) : ownText;
+  const commandEntities = cellsCommand && message.text === undefined ? message.caption_entities : message.entities;
+  const commandMessage = cellsCommand ? { ...message, text: commandText, entities: commandEntities } : message;
   if (workCommand && (edited || isForwarded(message) || message.via_bot ||
-      message.is_from_offline || workspaceQuoted(message) ||
-      (directCommand !== WORKSPACE_GITHUB_COMMAND && message.entities?.some(entity => entity.type === "code")) ||
-      message.text !== cleanText(message.text!))) {
+      message.is_from_offline || workspaceQuoted(commandMessage) ||
+      (directCommand !== WORKSPACE_GITHUB_COMMAND && commandEntities?.some(entity => entity.type === "code")) ||
+      commandText !== cleanText(commandText))) {
     return json(200, { ok: true });
   }
   const contextMessage = workCommand ? null : contextEntry(message, deps.config);
@@ -219,7 +227,7 @@ async function handleClaimedUpdate(
 
   const wake = await buildWakeEvent({
     config: deps.config,
-    message: workCommand ? { ...message, reply_to_message: undefined, quote: undefined } : message,
+    message: workCommand && !cellsCommand ? { ...message, reply_to_message: undefined, quote: undefined } : message,
     edited,
     updateId: update.update_id,
     addressedHow: address.how,
@@ -240,7 +248,7 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
-  if (workCommand && wake.message.text !== message.text) return json(200, { ok: true });
+  if (workCommand && wake.message.text !== commandText) return json(200, { ok: true });
   if (!await claimMessage(deps, update.update_id, chatId, message.message_id, edited, now)) return json(200, { ok: true });
 
   // Typing is pointless once the reply token has expired, so the ceiling never outlives it.
@@ -330,7 +338,7 @@ async function rememberContext(
       error: err instanceof Error ? err.name : "error",
     });
     // No shared snapshot, so focus cannot silence anyone.
-    return { shortTerm: local, preceding: null };
+    return { shortTerm: local.filter(item => !workspaceHistoryText(item.text)), preceding: null };
   }
 }
 

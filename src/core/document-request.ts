@@ -1,9 +1,28 @@
 import { workspaceAddress } from "./workspace-language.js";
 
+export const EXCEL_CELLS_HEADER = "Ячейки Excel из вложения";
+
+export const EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+const EXCEL_CELL_REQUEST = /^(?:пожалуйста,?\s+)?(?:открой\s+(?:именно\s+)?(?:вложенн(?:ую\s+книгу|ый\s+файл)\s+)?(?:excel|xlsx)[.!]\s+)?(?:(?:какие\s+)?значени[ея]\s+(?:в\s+)?ячейк(?:е|ах)|(?:покажи|прочитай|назови|скажи)\s+(?:значени[ея]\s+(?:в\s+)?)?(?:ячейк(?:у|и|е|ах)|ячеек))(?=$|[\s:?!.,])/iu;
+
+export function excelCellIntent(text: string): string | null {
+  const { body } = workspaceAddress(text);
+  const value = body.trim();
+  const intent = EXCEL_CELL_REQUEST.exec(value);
+  return intent ? value.slice(intent[0].length) : null;
+}
+
+export function isExcelWorkbook(name: string | null | undefined, mime: string | null | undefined): boolean {
+  return /\.xlsx$/iu.test(name ?? "") || mime === EXCEL_MIME;
+}
+
 export const WORD_REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:word[ -](?:документ|файл)|(?:документ|файл)\s+(?:word|docx)|docx)(?=$|[\s,:.?!])/iu;
 export const EXCEL_REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:excel[ -](?:таблицу|файл)|(?:таблицу|файл)\s+(?:excel|xlsx)|xlsx)(?=$|[\s,:.?!])/iu;
 export function documentRequestLabel(text: string): string | null {
-  const { body } = workspaceAddress(text);
+  const { body, addressee } = workspaceAddress(text);
+  if ((!addressee || ["наоми", "naomi", "@naomichatgpt_bot"].includes(addressee)) &&
+      excelCellIntent(text) !== null) return "Запрос значений ячеек Excel";
   if (EXCEL_REQUEST.test(body)) return "Запрос на таблицу Excel";
   if (WORD_REQUEST.test(body)) return "Запрос на документ Word";
   return null;

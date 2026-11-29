@@ -25,7 +25,8 @@
   "dependencies": {
     "@vercel/functions": "^3.4.3",
     "docx": "9.16.2",
-    "fflate": "0.8.3"
+    "fflate": "0.8.3",
+    "saxes": "6.0.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.36.0",
