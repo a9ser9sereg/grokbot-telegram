@@ -45,10 +45,10 @@ it("drafts prose only from the direct document brief, then sends the resulting W
     return defaultResponse(call, 1);
   });
   const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
-  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, подготовь документ Word с кратким планом встречи.",
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, подготовь документ Word на тему «Краткий план встречи».",
     replyTo: { message_id: 5, text: "private quoted context" } }));
   const call = fetch.calls.find(item => item.url === responses);
-  expect(call?.body).toMatchObject({ input: "с кратким планом встречи.", store: false, text: { format: { name: "word_document" } } });
+  expect(call?.body).toMatchObject({ input: "Краткий план встречи", store: false, text: { format: { name: "word_document" } } });
   expect(JSON.stringify(call?.body)).not.toContain("private quoted context");
   expect(fetch.calls.some(item => item.url.endsWith("/sendDocument"))).toBe(true);
 });
@@ -61,6 +61,10 @@ it.each([
   groupUpdate({ text: "Наоми, создай Word-документ? Это пример." }),
   groupUpdate({ text: "Наоми, сделай Word-документ с планом встречи, но не создавай и не отправляй файл." }),
   groupUpdate({ text: "Наоми, сделай Word-документ с планом встречи только после моего подтверждения." }),
+  groupUpdate({ text: "Наоми, подготовь документ Word на тему «Краткий план встречи», но не нужно отправлять его." }),
+  groupUpdate({ text: "Наоми, подготовь документ Word на тему «Краткий план встречи», отправку пока отложи." }),
+  groupUpdate({ text: "Наоми, подготовь документ Word на тему «Краткий план встречи», когда будет время." }),
+  groupUpdate({ text: "Наоми, подготовь документ Word на тему «Краткий план встречи». Пока отправлять не надо." }),
 ])("does not prepare a file for invalid or unauthorized requests", async message => {
   const app = createTestApp({ env });
   await postUpdate(app.deps, app.tasks, message);
@@ -72,6 +76,16 @@ it("packages an exact body in straight quotes without sending it to the model", 
     ? Response.json({ ok: true, result: { message_id: 192 } }) : defaultResponse(call, 1));
   const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
   await postUpdate(app.deps, app.tasks, groupUpdate({ text: 'Наоми, сделай Word-документ с текстом "Неизменная фраза".' }));
+  expect(fetch.calls.some(call => call.url === responses)).toBe(false);
+  expect(fetch.calls.some(call => call.url.endsWith("/sendDocument"))).toBe(true);
+});
+
+it("packages nested guillemets literally", async () => {
+  const fetch = createFetchMock(call => call.url.endsWith("/sendDocument")
+    ? Response.json({ ok: true, result: { message_id: 193 } }) : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text:
+    "Наоми, сделай Word-документ с заголовком «Проверка» и текстом «Открыть раздел «План».»." }));
   expect(fetch.calls.some(call => call.url === responses)).toBe(false);
   expect(fetch.calls.some(call => call.url.endsWith("/sendDocument"))).toBe(true);
 });

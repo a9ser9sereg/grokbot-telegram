@@ -10,8 +10,6 @@ export const WORD_DOCUMENT_COMMAND = "naomi:document:word";
 export const WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 const REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:word[ -](?:документ|файл)|(?:документ|файл)\s+(?:word|docx)|docx)(?=$|[\s,:.?!])/iu;
-const LITERAL = /^(?:(?:с\s+)?заголовком\s+(?:«(?<titleRussian>[^»\n]+)»|"(?<titlePlain>[^"\n]+)")\s+и\s+)?(?:с\s+)?текстом\s+(?:«(?<bodyRussian>[^»]+)»|"(?<bodyPlain>[^"]+)")[.!]?$/iu;
-const DEFER = /(?:^|[\s,;])(?:если|только\s+после|после\s+(?:(?:моего|нашего)\s+)?(?:подтверждения|согласования)|когда\s+(?:я|мы)\s+(?:подтвержу|подтвердим|согласуем)|не\s+(?:делай|создавай|отправляй|готовь|собирай|оформляй))(?=\s|[,.:!?]|$)/iu;
 const MAX_PARAGRAPHS = 20;
 
 type WordDraft = { title: string; paragraphs: string[] };
@@ -28,6 +26,36 @@ export function wordDocumentRequest(config: Config, text: string, privateChat: b
     ? addressee === `@${config.telegramBotUsername.toLowerCase()}` || addressee === "наоми" || addressee === "naomi"
     : privateChat;
   return addressed && REQUEST.test(body);
+}
+
+function takeQuoted(input: string): { content: string; rest: string } | null {
+  const open = input[0];
+  if (open !== "«" && open !== '"') return null;
+  const close = open === "«" ? "»" : open;
+  let depth = 1;
+  for (let i = 1; i < input.length; i += 1) {
+    if (open !== close && input[i] === open) depth += 1;
+    if (input[i] === close && --depth === 0) return { content: input.slice(1, i), rest: input.slice(i + 1).trim() };
+  }
+  return null;
+}
+
+function parseWordBrief(brief: string): { draft: WordDraft } | { topic: string } | null {
+  const end = /^[.!?]?$/u;
+  const topicPrefix = /^(?:на тему|по заданию)\s+/iu.exec(brief);
+  if (topicPrefix) {
+    const topic = takeQuoted(brief.slice(topicPrefix[0].length));
+    return topic?.content.trim() && end.test(topic.rest) ? { topic: topic.content } : null;
+  }
+  const titlePrefix = /^(?:с\s+)?заголовком\s+/iu.exec(brief);
+  const title = titlePrefix && takeQuoted(brief.slice(titlePrefix[0].length));
+  if (titlePrefix && !title) return null;
+  const afterTitle = title ? title.rest.replace(/^и\s+/iu, "") : brief;
+  if (title && afterTitle === title.rest) return null;
+  const bodyPrefix = /^(?:с\s+)?текстом\s+/iu.exec(afterTitle);
+  const body = bodyPrefix && takeQuoted(afterTitle.slice(bodyPrefix[0].length));
+  if (!body || !end.test(body.rest)) return null;
+  return { draft: { title: title ? title.content : "Документ", paragraphs: body.content.split("\n") } };
 }
 
 function validDraft(value: unknown): value is WordDraft {
@@ -103,23 +131,16 @@ export async function answerWordDocument(deps: AppDeps, wake: WakeEvent): Promis
     return { reply: "Word-документ могу подготовить по отдельной текстовой просьбе владельца.", request: "", summary: "" };
   }
   const request = "Подготовить документ Word.";
-  const ask = { reply: "Уточни тему и содержание документа или пришли заголовок и готовый текст.", request, summary: "Попросила уточнить содержание." };
+  const ask = { reply: "Напиши «подготовь документ Word на тему «…»» или пришли заголовок и готовый текст в кавычках «…».", request, summary: "Попросила уточнить содержание." };
   const rest = workspaceAddress(text).body.replace(REQUEST, "");
   // A punctuation-only example and a later sentence do not form a request.
   if (/^\s*[.!?]/u.test(rest)) return ask;
   const brief = rest.replace(/^\s*[:,]?\s*/u, "").trim();
-  if (!brief || brief.length > 2400 || brief.startsWith("…")) return ask;
-  const unquoted = brief.replace(/«[^»]*»|"[^"]*"/gu, " ");
-  if (DEFER.test(unquoted)) {
-    return { reply: "Жду прямой просьбы создать и отправить документ.", request, summary: "Дождалась уточнения перед созданием." };
-  }
-  const literal = LITERAL.exec(brief)?.groups;
-  if (!literal && /(?:^|\s)текстом\s+[«"]/iu.test(brief)) return ask;
+  if (!brief || brief.length > 2400) return ask;
+  const parsed = parseWordBrief(brief);
+  if (!parsed) return ask;
   try {
-    const draft = literal
-      ? { title: literal.titleRussian ?? literal.titlePlain ?? "Документ",
-        paragraphs: (literal.bodyRussian ?? literal.bodyPlain ?? "").split("\n") }
-      : await draftWithModel(deps, brief);
+    const draft = "draft" in parsed ? parsed.draft : await draftWithModel(deps, parsed.topic);
     if (!validDraft(draft)) return ask;
     const safeDraft = { title: cleanText(draft.title, 120), paragraphs: draft.paragraphs.map(line => cleanText(line, 2000)) };
     if (!validDraft(safeDraft)) return ask;
