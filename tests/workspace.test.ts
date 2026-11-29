@@ -71,10 +71,12 @@ it("commits an exact replacement on a separate branch and reads the returned com
 it.each([
   groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, userId: 43 }),
   groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, edited: true }),
+  groupUpdate({ text: `/github@testbot read english ${path}`, chatId: -501 }),
+  dmUpdate(`/github\u200B read english ${path}`),
   dmUpdate(`/github read ../ ${path}`),
   dmUpdate(`/github edit english .github/workflows/test.yml\n${old}\n${replacement}`),
 ])("does not reach GitHub for invalid or unauthorized commands", async message => {
-  const app = createTestApp({ env: testEnv(auth) });
+  const app = createTestApp({ env: testEnv({ ...auth, ALLOWLIST_USER_IDS: "42" }) });
   await postUpdate(app.deps, app.tasks, message);
   expect(app.calls.some(call => call.url.startsWith("https://api.github.com"))).toBe(false);
 });
@@ -87,4 +89,43 @@ it("rejects GitHub redirects without following the Location", async () => {
   expect(mock.calls.filter(call => call.url.startsWith("https://api.github.com")))
     .toMatchObject([{ url: repo, redirect: "manual" }]);
   expect(mock.calls.some(call => call.url.includes("example.net"))).toBe(false);
+});
+
+it("keeps a quoted GitHub preview out of a subsequent model request", async () => {
+  let modelInput: unknown;
+  const mock = createFetchMock(call => {
+    if (call.url === "https://api.openai.com/v1/responses") {
+      modelInput = call.body;
+      return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Вижу ссылку на результат." }] }] });
+    }
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: testEnv({ ...auth, BATCH_WINDOW_SECONDS: "0" }), fetchImpl: mock.fetchImpl });
+  const reply = groupUpdate({ text: "Что дальше?", replyTo: {
+    message_id: 14,
+    from: { id: 100, is_bot: true, first_name: "Naomi", username: "testbot" },
+    text: "GitHub · чтение файла\nprivate-preview-only-in-telegram",
+  } });
+  await postUpdate(app.deps, app.tasks, { ...reply, message: { ...reply.message, quote: { text: "private-preview-only-in-telegram" } } });
+  expect(modelInput).toBeDefined();
+  expect(JSON.stringify(modelInput)).toContain("GitHub · чтение файла");
+  expect(JSON.stringify(modelInput)).not.toContain("private-preview-only-in-telegram");
+});
+
+it("does not create a GitHub branch after a conversation reset during the read", async () => {
+  let resetChat: () => Promise<unknown> = async () => undefined;
+  const mock = createFetchMock(async call => {
+    if (call.url === repo) return Response.json({ full_name: "example/english", default_branch: "main" });
+    if (call.url === `${repo}/commits/main`) return Response.json({ sha: base });
+    if (call.url === `${fileUrl}?ref=${base}`) {
+      await resetChat();
+      return file(text);
+    }
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: testEnv(auth), fetchImpl: mock.fetchImpl });
+  resetChat = () => app.deps.store.resetChat("-500", 99);
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}` }));
+  expect(mock.calls.some(call => call.url === `${fileUrl}?ref=${base}`)).toBe(true);
+  expect(mock.calls.filter(call => call.url.startsWith(repo)).map(call => call.method)).toEqual(["GET", "GET", "GET"]);
 });

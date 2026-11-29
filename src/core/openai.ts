@@ -7,7 +7,7 @@ import { readLimitedBytes } from "./http.js";
 import { CONTEXT_TEXT_LIMIT } from "./payload.js";
 import { handleFileDownload, handleSend } from "./outbound.js";
 import type { WakeEvent, WakeFile } from "./types.js";
-import { answerWorkspace } from "./workspace.js";
+import { answerWorkspace, WORKSPACE_GITHUB_COMMAND } from "./workspace.js";
 
 const INSTRUCTIONS = [
   "Ты Наоми, четвёртая помощница в Telegram-группе «Помощницы». Другие участницы: Хелен, Эмбер и Лиана.",
@@ -34,7 +34,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   if (await deps.store.isWakeClosed(wake.reply.wake_id, deps.now())) {
     return { ok: true, status: 200, reason: "wake_closed", ambiguous: false };
   }
-  const workspace = wake.command === "github" && Date.parse(wake.reply.expires_at) > deps.now()
+  const workspace = wake.command === WORKSPACE_GITHUB_COMMAND && Date.parse(wake.reply.expires_at) > deps.now()
     ? await answerWorkspace(deps, wake) : null;
   let text: string;
   let journal: Pick<JournalEntry, "request" | "summary"> | undefined;

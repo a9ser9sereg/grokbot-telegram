@@ -18,6 +18,13 @@ import type {
 } from "./types.js";
 import { SCHEMA_VERSION } from "./types.js";
 import { encodeWakeBody } from "./grok.js";
+import { WORKSPACE_READ_HEADER } from "./workspace.js";
+
+function replyText(parent: TelegramMessage, quote?: string): string {
+  const text = messageText(parent);
+  if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
+  return typeof quote === "string" ? quote : text;
+}
 
 export const MESSAGE_TEXT_LIMIT = 4000;
 export const CONTEXT_TEXT_LIMIT = 1000;
@@ -249,8 +256,7 @@ export async function buildWakeEvent(options: {
     ? {
         message_id: message.reply_to_message.message_id,
         text: cleanText(
-          config.openaiModel && typeof message.quote?.text === "string"
-            ? message.quote.text : messageText(message.reply_to_message),
+          replyText(message.reply_to_message, config.openaiModel ? message.quote?.text : undefined),
           MESSAGE_TEXT_LIMIT,
         ),
         from: toPublicUser(senderUser(message.reply_to_message)),
@@ -387,8 +393,7 @@ async function buildBatch(
       reply_to_message_id: item.reply_to_message?.message_id ?? null,
       ...(includeQuotes && item.reply_to_message && item.message_id !== primaryId
         ? {
-          quoted_text: cleanText(typeof item.quote?.text === "string" ? item.quote.text : messageText(item.reply_to_message),
-            CONTEXT_TEXT_LIMIT),
+          quoted_text: cleanText(replyText(item.reply_to_message, item.quote?.text), CONTEXT_TEXT_LIMIT),
           quoted_voice_file_id: storedFiles(item.reply_to_message, Number.MAX_SAFE_INTEGER)
             .find(file => file.kind === "voice")?.file_id,
         }

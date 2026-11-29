@@ -39,20 +39,20 @@
 
 ## GitHub из Telegram
 
-`WORKSPACE_GITHUB_OWNER` задаёт владельца репозиториев, например `a9ser9sereg`.
+`WORKSPACE_GITHUB_OWNER` задаёт владельца репозиториев, например `my-account`.
 `WORKSPACE_GITHUB_TOKEN` — отдельный Cloudflare Secret с доступом Contents read/write к репозиториям этого владельца.
 Команды выполняются только от единственного Telegram-пользователя из `WAKE_ON_ANY_FROM`, в разрешённой группе или в его личном чате с ботом.
 
 В группе укажи адресата в команде. Пример чтения:
 
 ```text
-/github@naomichatgpt_bot read english Правила урока.md
+/github@your_bot_username read my-repo docs/Guide.md
 ```
 
 Для правки отправь одним сообщением три строки:
 
 ```text
-/github@naomichatgpt_bot edit english Правила урока.md
+/github@your_bot_username edit my-repo docs/Guide.md
 старый фрагмент
 новый фрагмент
 ```

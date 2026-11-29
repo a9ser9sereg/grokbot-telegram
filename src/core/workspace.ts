@@ -4,6 +4,9 @@ import { journalLine } from "./journal.js";
 import { cleanText } from "./text.js";
 import type { WakeEvent } from "./types.js";
 
+export const WORKSPACE_GITHUB_COMMAND = "naomi:workspace:github";
+export const WORKSPACE_READ_HEADER = "GitHub · чтение файла";
+
 const COMMAND = /^\/github(?:@([\w]+))?(?=\s|$)/i;
 const OWNER = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/;
 const REPOSITORY = /^[a-z\d_.-]{1,100}$/i;
@@ -20,6 +23,11 @@ export function workspaceCommand(config: Config, text: string, privateChat: bool
 
 export function workspaceOwner(config: Config, userId: string | null | undefined): boolean {
   return Boolean(userId && config.wakeOnAnyFrom.size === 1 && config.wakeOnAnyFrom.has(userId));
+}
+
+export function workspaceChat(config: Config, type: string, chatId: string, userId: string | null | undefined): boolean {
+  if (type === "private") return chatId === userId;
+  return (type === "group" || type === "supergroup") && config.allowlistChatIds.has(chatId);
 }
 
 type Exchange = { reply: string; request: string; summary: string };
@@ -74,7 +82,8 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
   const { config } = deps;
   const text = wake.message.text;
   if (!workspaceCommand(config, text, wake.chat.type === "private")) return null;
-  if (!workspaceOwner(config, wake.from?.id) || wake.from?.is_bot || wake.edited ||
+  if (!workspaceOwner(config, wake.from?.id) || !workspaceChat(config, wake.chat.type, wake.chat.id, wake.from?.id) ||
+      wake.from?.is_bot || wake.edited ||
       wake.message.forward_origin || wake.batch || wake.message.files.length) {
     return { reply: "Команды GitHub доступны владельцу в новом текстовом сообщении.", request: "", summary: "" };
   }
@@ -120,6 +129,9 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
     return decodeFile(await json(`/contents/${escapedPath}?ref=${ref}`), path);
   }
 
+  const active = async () => !(await deps.store.isWakeClosed(wake.reply.wake_id, deps.now())) &&
+    wake.message.message_id > await deps.store.contextFloor(wake.chat.id) &&
+    Date.parse(wake.reply.expires_at) > deps.now();
   let writeStarted = false;
   const branch = `naomi/telegram-${wake.reply.wake_id}`;
   try {
@@ -134,7 +146,7 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
     if (op === "read") {
       const preview = cleanText(file.text, 5000).split("\n").slice(0, 12)
         .map(line => journalLine(line, secrets)).join("\n").slice(0, 1000);
-      return result(`Прочитала ${path}. Первые строки:\n${preview || "(пусто)"}\n${web}/blob/${base.sha}/${escapedPath}`,
+      return result(`${WORKSPACE_READ_HEADER}\nПрочитала ${path}. Первые строки:\n${preview || "(пусто)"}\n${web}/blob/${base.sha}/${escapedPath}`,
         `Прочитала файл в коммите ${base.sha.slice(0, 7)}.`);
     }
 
@@ -149,6 +161,7 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
     if (new TextEncoder().encode(updated).length + (file.bom ? 3 : 0) > MAX_FILE) return result("После замены файл превысит 96 КБ.");
     const refPath = `/git/ref/heads/${branch}`;
     const branchRef = () => json<{ object?: { sha?: string } }>(refPath);
+    if (!await active()) return result("Остановила правку: запрос отменён или истёк.");
     writeStarted = true;
     let head: string | undefined;
     try {
@@ -160,6 +173,7 @@ export async function answerWorkspace(deps: AppDeps, wake: WakeEvent): Promise<E
     if (!head || !SHA.test(head)) throw new Error("invalid branch");
     let commit = head;
     if (head === base.sha) {
+      if (!await active()) return result("Остановила правку: запрос отменён или истёк.");
       const written = await json<{ commit?: { sha?: string } }>(`/contents/${escapedPath}`, "PUT", {
         branch, sha: file.sha, message: `Update ${path} from Telegram`, content: encodeFile(updated, file.bom),
       });

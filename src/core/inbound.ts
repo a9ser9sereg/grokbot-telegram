@@ -8,7 +8,7 @@ import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
-import { workspaceCommand, workspaceOwner } from "./workspace.js";
+import { WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceOwner } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
 import { json, readLimitedBody } from "./http.js";
 import { forwardFocus, resolveWake } from "./focus.js";
@@ -119,6 +119,7 @@ async function handleClaimedUpdate(
   const privateChat = message.chat.type === "private";
   const workCommand = message.text !== undefined && workspaceCommand(deps.config, message.text, privateChat);
   const canUseWorkCommand = workCommand && workspaceOwner(deps.config, userId);
+  if (workCommand && !workspaceChat(deps.config, message.chat.type, chatId, userId)) return json(200, { ok: true });
   if (!isAllowlisted(userId, chatId, deps.config) && !(privateChat && canUseWorkCommand)) {
     deps.log({
       event: "update_dropped",
@@ -150,7 +151,7 @@ async function handleClaimedUpdate(
 
   // Recorded first, then decided from the history that was already there.
   const address = workCommand
-    ? { addressed: true, how: "command" as const, command: "github", silence: null }
+    ? { addressed: true, how: "command" as const, command: WORKSPACE_GITHUB_COMMAND, silence: null }
     : resolveWake(message, deps.config, remembered.preceding);
   if (!workCommand && owner && !edited && deps.config.batchWindowMs > 0 && isGroupChat(message)) {
     return handleBatched(deps, { update, message, chatId, threadId, scope, address, remembered, now });
@@ -205,7 +206,7 @@ async function handleClaimedUpdate(
     updateId: update.update_id,
     addressedHow: address.how,
     command: address.command,
-    shortTerm: remembered.shortTerm,
+    shortTerm: workCommand ? [] : remembered.shortTerm,
     nowMs: now,
   });
   if (!wake) {
