@@ -39,6 +39,8 @@ it.each([
   groupUpdate({ text: "Наоми, найди в интернете " + "x".repeat(510) + " sk-" + "x".repeat(24) }),
   groupUpdate({ text: "Наоми, найди в интернете " + env.GROK_WEBHOOK_SENDER_KEY }),
   groupUpdate({ text: "Наоми, найди в интернете ? Это пример команды." }),
+  groupUpdate({ text: "Наоми, найди в интернете …" }),
+  groupUpdate({ text: "Наоми, найди в интернете … Это пример команды." }),
 ])("does not send search for invalid or unauthorized requests", async message => {
   const app = createTestApp({ env });
   await postUpdate(app.deps, app.tasks, message);

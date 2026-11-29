@@ -52,7 +52,7 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
     return { reply: "Поиск доступен владельцу по отдельной текстовой просьбе.", request: "", summary: "" };
   }
   const query = workspaceAddress(text).body.replace(SEARCH, "").trim();
-  if (!query || query.length > 600 || /^[.!?]/.test(query) || /(?:^|\s)не\s+(?:ищи|проверяй)(?=\s|[.!?]|$)/iu.test(query)) {
+  if (query.length > 600 || !/^[«“"'‘]*[\p{L}\p{N}]/u.test(query) || /(?:^|\s)не\s+(?:ищи|проверяй)(?=\s|[.!?]|$)/iu.test(query)) {
     return { reply: "Напиши, что именно найти или проверить в интернете.", request, summary: "Уточнила предмет поиска." };
   }
 
