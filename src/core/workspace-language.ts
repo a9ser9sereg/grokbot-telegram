@@ -65,11 +65,16 @@ function naturalTarget(scope: string): WorkspaceTarget | null {
 
   const fileScope = scope.replace(repoMatch[0], " ");
   const quoted = [...fileScope.matchAll(QUOTED)];
-  const candidates = quoted.filter(value => /^readme$|\.[a-z\d]+$/iu.test(quotedValue(value)));
+  const candidates = quoted.filter(value => quotedValue(value).trim().length > 0);
   const bare = [...fileScope.replace(QUOTED, mask).matchAll(FILE)];
   if (candidates.length + bare.length !== 1) return null;
   const candidate = candidates[0] ?? bare[0]!;
   const path = candidates.length ? quotedValue(candidate) : candidate[0];
+  if (!candidates.length) {
+    const before = fileScope[candidate.index - 1] ?? " ";
+    const after = fileScope[candidate.index + candidate[0].length] ?? " ";
+    if (!/\s/u.test(before) || !/\s/u.test(after)) return null;
+  }
   const outsidePath = fileScope.slice(0, candidate.index) + " " + fileScope.slice(candidate.index + candidate[0].length);
   if (!onlyTargetWords(outsidePath)) return null;
   return { repo: second ?? first, ...(second ? { owner: first } : {}), path, readme: candidates.length === 0 && /^readme$/i.test(path) };

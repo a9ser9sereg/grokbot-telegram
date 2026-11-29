@@ -59,11 +59,18 @@ export function workspaceCommand(config: Config, text: string, privateChat: bool
 export function workspaceQuoted(message: TelegramMessage): boolean {
   const text = message.text ?? "";
   const slash = COMMAND.exec(text);
-  const action = slash ? { start: 0, end: slash[0].length } : naturalWorkspaceRequest(text)?.action;
+  const natural = slash ? null : naturalWorkspaceRequest(text);
+  const action = slash ? { start: 0, end: slash[0].length } : natural?.action;
   return (message.entities ?? []).some(entity => {
     if (entity.type === "blockquote" || entity.type === "expandable_blockquote" || entity.type === "pre") return true;
-    return entity.type === "code" && action &&
-      entity.offset < action.end && entity.offset + entity.length > action.start;
+    if (!slash && entity.type === "text_link") return true;
+    if (entity.type !== "code") return false;
+    if (action && entity.offset < action.end && entity.offset + entity.length > action.start) return true;
+    if (slash || !natural?.command) return false;
+    const target = natural.command;
+    const formatted = text.slice(entity.offset, entity.offset + entity.length);
+    return formatted !== target.path && formatted !== target.repo &&
+      (target.op !== "edit" || (formatted !== target.old && formatted !== target.replacement));
   });
 }
 

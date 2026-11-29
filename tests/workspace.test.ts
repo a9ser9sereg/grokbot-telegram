@@ -97,6 +97,10 @@ it.each([
   dmUpdate(`Замени в «${path}» репозитория english, если: согласуем «${old}» на «${replacement}».`),
   dmUpdate(`Замени в «${path}» репозитория english, но только в ветке feature «${old}» на «${replacement}».`),
   dmUpdate(`Замени в docs/my notes.md репозитория english «${old}» на «${replacement}».`),
+  dmUpdate(`Замени в Guide.md! репозитория english «${old}» на «${replacement}».`),
+  dmUpdate(`Замени в «${path}» репозитория english «${old}» на «${replacement}».`, 1, {
+    entities: [{ type: "text_link", offset: 10, length: path.length, url: "https://github.com/example/english/blob/feature/Guide.md" }],
+  }),
   groupUpdate({ text: `Наоми, в «${path}» репозитория english замени «${old}» на «${replacement}».`,
     entities: [{ type: "blockquote", offset: 0, length: 60 }] }),
   groupUpdate({ text: `Наоми, замени в «${path}» репозитория english «${old}» на «${replacement}».`,
@@ -206,6 +210,8 @@ it("keeps a forwarded workspace preview out of the owner's following model reque
 it.each([
   ["Наоми, прочитай `README` репозитория english.", { path: "README", readme: false }],
   ["Наоми, прочитай Guide.md.abcdefghijklm репозитория english.", { path: "Guide.md.abcdefghijklm" }],
+  ["Наоми, прочитай «Guide.md!» репозитория english.", { path: "Guide.md!" }],
+  ["Наоми, прочитай «Dockerfile» репозитория english.", { path: "Dockerfile" }],
   ["Наоми, открой https://github.com/example/english/blob/develop/Guide.md!", { path: "Guide.md!", ref: "develop" }],
 ])("keeps an explicit file and ref intact: %s", (request, target) => {
   expect(naturalWorkspaceRequest(request)?.command).toMatchObject(target);
