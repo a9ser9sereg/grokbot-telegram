@@ -279,6 +279,7 @@ export interface ReplyClaims {
   thread_id: number | null;
   wake_id: string;
   exp: number;
+  origin_message_id?: number;
 }
 
 export type AddressHow = WakeEvent["addressed_how"];

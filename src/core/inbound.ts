@@ -58,15 +58,10 @@ export async function handleWebhook(request: Request, deps: AppDeps): Promise<Re
     });
     return json(500, { ok: false, error: "store_unavailable" });
   }
-  if (claim === "duplicate") {
-    deps.log({ event: "update_dropped", reason: "duplicate", update_id: update.update_id });
-    return json(200, { ok: true });
-  }
-
   try {
-    return await handleClaimedUpdate(deps, update, now);
+    return await handleClaimedUpdate(deps, update, now, claim === "duplicate");
   } catch (err) {
-    await deps.store.releaseUpdate(update.update_id).catch(() => undefined);
+    if (claim === "new") await deps.store.releaseUpdate(update.update_id).catch(() => undefined);
     deps.log({
       event: "webhook_failed",
       update_id: update.update_id,
@@ -80,6 +75,7 @@ async function handleClaimedUpdate(
   deps: AppDeps,
   update: TelegramUpdate,
   now: number,
+  duplicate: boolean,
 ): Promise<Response> {
   if (update.channel_post || update.edited_channel_post) {
     deps.log({ event: "update_dropped", reason: "ignored_channel", update_id: update.update_id });
@@ -134,7 +130,13 @@ async function handleClaimedUpdate(
   const scope = scopeKey(chatId, threadId);
   const owner = userId !== null && !message.sender_chat && deps.config.wakeOnAnyFrom.has(userId);
   if (owner && !edited && !isForwarded(message) && isResetRequest(message, deps.config.telegramBotUsername)) {
+    // A duplicate can arrive while an earlier reset is still pending. Run the
+    // same idempotent reset so the duplicate cannot falsely acknowledge it.
     return handleReset(deps, update.update_id, message, chatId, scope);
+  }
+  if (duplicate) {
+    deps.log({ event: "update_dropped", reason: "duplicate", update_id: update.update_id });
+    return json(200, { ok: true });
   }
   const contextMessage = contextEntry(message, deps.config);
   const remembered = await rememberContext(deps, scope, chatId, contextMessage);
@@ -427,16 +429,20 @@ async function handleReset(
   chatId: string,
   scope: string,
 ): Promise<Response> {
-  const local = await deps.store.resetChat(chatId, deps.config.openaiModel ? message.message_id : undefined);
   let applied = true;
-  if (deps.config.sharedTranscript && deps.transcript) {
+  if (deps.config.sharedTranscript) {
     try {
+      if (!deps.transcript) throw new Error("shared_transcript_not_configured");
+      // The shared floor must exist before any bridge clears its own context.
+      // A late send from a previous turn then cannot repopulate shared history.
       applied = (await deps.transcript.reset(scope, message.message_id)).applied;
     } catch (err) {
-      applied = false;
       deps.log({ event: "transcript_failed", chat_id: chatId, error: err instanceof Error ? err.name : "error" });
+      // The webhook handler releases this update for Telegram to retry.
+      throw err;
     }
   }
+  const local = await deps.store.resetChat(chatId, message.message_id);
   deps.log({ event: "reset", update_id: updateId, chat_id: chatId, applied, cancelled_wakes: local.cancelledWakeIds.length });
   runInBackground(deps, "reset_background_failed", async () => {
     for (const wakeId of local.cancelledWakeIds) await deps.typing.stop(scope, wakeId).catch(() => undefined);

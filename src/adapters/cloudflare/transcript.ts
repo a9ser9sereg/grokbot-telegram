@@ -79,13 +79,13 @@ export async function handleTranscriptFetch(storage: DoStorage, request: Request
     return Response.json({ ok: false, error: "unknown_op" }, { status: 400 });
   }
   const floor = (await storage.get<number>(FLOOR_KEY)) ?? 0;
-  const origin = body.message.in_reply_to_message_id ?? body.message.message_id;
-  if (typeof origin === "number" && origin <= floor) {
+  if (!afterFloor(body.message, floor)) {
     // A late delivery of something older than the owner's reset.
     return Response.json({ ok: true, prior: [], preceding: [] });
   }
   const key = `t:${body.scopeKey}`;
-  const previous = (await storage.get<ContextMessage[]>(key)) ?? [];
+  const previous = ((await storage.get<ContextMessage[]>(key)) ?? [])
+    .filter(item => afterFloor(item, floor));
   const { prior, preceding, next } = applyTranscriptPush(previous, body.message, body.limit ?? 20);
   await storage.put(key, next);
   return Response.json({ ok: true, prior, preceding });
@@ -100,7 +100,16 @@ async function resetTranscript(storage: DoStorage, scopeKey: string, floor: numb
   if (current >= floor) return Response.json({ ok: true, applied: false });
   await storage.put(FLOOR_KEY, floor);
   const chatId = chatIdFromScope(scopeKey);
-  const lines = await storage.list<unknown>({ prefix: `t:chat:${chatId}:thread:`, limit: 1000 });
-  for (const key of lines.keys()) await storage.delete(key);
+  const lines = await storage.list<ContextMessage[]>({ prefix: `t:chat:${chatId}:thread:`, limit: 1000 });
+  for (const [key, before] of lines) {
+    const after = before.filter(item => afterFloor(item, floor));
+    if (after.length === before.length) continue;
+    if (after.length) await storage.put(key, after);
+    else await storage.delete(key);
+  }
   return Response.json({ ok: true, applied: true });
+}
+
+function afterFloor(message: ContextMessage, floor: number): boolean {
+  return (message.in_reply_to_message_id ?? message.message_id) > floor;
 }

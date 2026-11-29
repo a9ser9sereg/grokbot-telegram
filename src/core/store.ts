@@ -324,8 +324,12 @@ export class MemoryStore implements Store {
     }
     const prefix = `chat:${chatId}:thread:`;
     const cancelledWakeIds: string[] = [];
-    for (const key of [...this.contexts.keys()]) {
-      if (key.startsWith(prefix)) this.contexts.delete(key);
+    for (const [key, before] of this.contexts) {
+      if (!key.startsWith(prefix)) continue;
+      const after = floorMessageId === undefined ? [] : before.filter(item =>
+        (item.in_reply_to_message_id ?? item.message_id) > floorMessageId);
+      if (after.length) this.contexts.set(key, after);
+      else this.contexts.delete(key);
     }
     for (const [key, entry] of [...this.bursts]) {
       if (!key.startsWith(prefix)) continue;

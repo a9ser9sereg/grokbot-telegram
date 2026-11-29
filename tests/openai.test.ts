@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
+import { handleRequest } from "../src/core/handler.js";
 import { answerWithOpenAI } from "../src/core/openai.js";
 import { buildWakeEvent } from "../src/core/payload.js";
 import { scopeKey } from "../src/core/store.js";
 import { MemoryTranscript } from "../src/core/transcript.js";
-import { createFetchMock, createTestApp, defaultResponse, groupUpdate, NOW, postUpdate, testEnv } from "./helpers.js";
+import { createFetchMock, createTestApp, defaultResponse, groupUpdate, NOW, postUpdate, testEnv, webhookRequest } from "./helpers.js";
 
 it("answers one Telegram wake using the shared conversation and records Naomi's reply", async () => {
   const transcript = new MemoryTranscript();
@@ -190,20 +191,38 @@ it("does not send a failure notice for a wake reset while the model was failing"
   expect(mock.calls.filter(call => call.url.endsWith("/sendMessage"))).toHaveLength(0);
 });
 
-it("excludes pre-reset shared history when the remote reset failed", async () => {
+it("acknowledges /new only after a retry successfully clears remote history", async () => {
   const transcript = new MemoryTranscript();
-  await transcript.push(scopeKey("-500", null), {
+  const scope = scopeKey("-500", null);
+  await transcript.push(scope, {
     message_id: 31, text: "Старая тема", date: NOW / 1000, message_thread_id: null, from: null,
   }, 20);
-  transcript.reset = async () => { throw new Error("temporary shared reset failure"); };
+  const reset = transcript.reset.bind(transcript);
+  let resetCalls = 0;
+  transcript.reset = async (...args) => {
+    if (++resetCalls === 1) throw new Error("temporary shared reset failure");
+    return reset(...args);
+  };
   const mock = createFetchMock(call => call.url.endsWith("/responses") ? modelReply("Новая тема.") : defaultResponse(call, 1));
   const app = createTestApp({ transcript, fetchImpl: mock.fetchImpl,
     env: naomiEnv({ SHARED_TRANSCRIPT: "true", WAKE_ON_ANY_FROM: "42" }) });
-  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "/new", updateId: 2 }));
+  const update = groupUpdate({ text: "/new", updateId: 2 });
+  expect((await postUpdate(app.deps, app.tasks, update)).status).toBe(500);
+  expect(await app.deps.store.contextFloor("-500")).toBe(0);
+  expect(mock.calls.filter(call => call.url.endsWith("/setMessageReaction"))).toHaveLength(0);
+  // Simulate a previously in-flight send reaching the shared object after the
+  // failed reset and before redelivery of that same update.
+  await transcript.push(scope, {
+    message_id: 71, in_reply_to_message_id: 31, text: "Старый ответ", date: NOW / 1000,
+    message_thread_id: null, from: null,
+  }, 20);
+  expect((await postUpdate(app.deps, app.tasks, update)).status).toBe(200);
+  expect(await app.deps.store.contextFloor("-500")).toBe(32);
+  expect(mock.calls.filter(call => call.url.endsWith("/setMessageReaction"))).toHaveLength(1);
   await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, новая задача.", updateId: 3 }));
   const body = JSON.stringify(mock.calls.find(call => call.url.endsWith("/responses"))?.body);
   expect(body).toContain("новая задача");
-  expect(body).not.toContain("Старая тема");
+  expect(body).not.toMatch(/Старая тема|Старый ответ/);
 });
 
 it("does not send if reset landed during the final delivery claim", async () => {
@@ -237,4 +256,64 @@ it.each([true, false])("does not restore an answer across a concurrent reset (sh
     message_id: 94, text: "Начнём заново.", date: NOW / 1000, message_thread_id: null, from: null,
   }, 20);
   expect(recorded.prior.filter(item => item.from?.is_bot)).toEqual([]);
+});
+
+it("does not acknowledge a concurrent /new duplicate when shared reset is unavailable", async () => {
+  const transcript = new MemoryTranscript();
+  const reset = transcript.reset.bind(transcript);
+  let attempts = 0;
+  let startFirst!: () => void;
+  let failFirst!: () => void;
+  const firstStarted = new Promise<void>(resolve => { startFirst = resolve; });
+  const firstFailure = new Promise<void>(resolve => { failFirst = resolve; });
+  transcript.reset = async (...args) => {
+    if (++attempts === 1) {
+      startFirst();
+      await firstFailure;
+      throw new Error("temporary shared reset failure");
+    }
+    if (attempts === 2) throw new Error("temporary shared reset failure");
+    return reset(...args);
+  };
+  const app = createTestApp({ transcript, env: naomiEnv({ SHARED_TRANSCRIPT: "true", WAKE_ON_ANY_FROM: "42" }) });
+  const update = groupUpdate({ text: "/new", updateId: 2 });
+  const first = handleRequest(webhookRequest(update), app.deps);
+  await firstStarted;
+  const duplicate = await handleRequest(webhookRequest(update), app.deps);
+  failFirst();
+  expect((await first).status).toBe(500);
+  expect(duplicate.status).toBe(500);
+  expect(await app.deps.store.contextFloor("-500")).toBe(0);
+  expect(app.calls.filter(call => call.url.endsWith("/setMessageReaction"))).toHaveLength(0);
+  expect((await postUpdate(app.deps, app.tasks, update)).status).toBe(200);
+  expect(await app.deps.store.contextFloor("-500")).toBe(32);
+});
+
+it("keeps a new turn in fallback history if it arrived while /new waited on the shared reset", async () => {
+  const transcript = new MemoryTranscript();
+  const reset = transcript.reset.bind(transcript);
+  let startReset!: () => void;
+  let unblockReset!: () => void;
+  const resetStarted = new Promise<void>(resolve => { startReset = resolve; });
+  const resetCanFinish = new Promise<void>(resolve => { unblockReset = resolve; });
+  transcript.reset = async (...args) => {
+    startReset();
+    await resetCanFinish;
+    return reset(...args);
+  };
+  const mock = createFetchMock(call => call.url.endsWith("/responses") ? modelReply("Ответ.") : defaultResponse(call, 1));
+  const app = createTestApp({ transcript, fetchImpl: mock.fetchImpl,
+    env: naomiEnv({ SHARED_TRANSCRIPT: "true", WAKE_ON_ANY_FROM: "42" }) });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Старая тема.", updateId: 1 }));
+  const pending = handleRequest(webhookRequest(groupUpdate({ text: "/new", updateId: 2 })), app.deps);
+  await resetStarted;
+  expect((await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, новая тема 33.", updateId: 3 }))).status)
+    .toBe(200);
+  unblockReset();
+  expect((await pending).status).toBe(200);
+  transcript.push = async () => { throw new Error("shared transcript temporarily unavailable"); };
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, продолжи.", updateId: 4 }));
+  const body = JSON.stringify(mock.calls.filter(call => call.url.endsWith("/responses")).at(-1)?.body);
+  expect(body).toContain("новая тема 33");
+  expect(body).not.toContain("Старая тема");
 });

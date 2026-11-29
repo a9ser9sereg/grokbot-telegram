@@ -110,3 +110,19 @@ describe("memory store bounds", () => {
     expect(await store.getTyping(scopeKey("2", null))).not.toBeNull();
   });
 });
+
+it("retains locally accepted messages after a delayed reset in memory and durable storage", async () => {
+  const scope = scopeKey("-500", null);
+  const oldReply = { ...ctx(71, 100), in_reply_to_message_id: 31 };
+  const newLine = ctx(73, 100);
+  const memory = new MemoryStore();
+  const storage = memoryStorage();
+  for (const message of [ctx(31, 100), oldReply, newLine]) {
+    await memory.pushContext(scope, message, 20);
+    await op(storage, { op: "context", scopeKey: scope, message });
+  }
+  await memory.resetChat("-500", 32);
+  await op(storage, { op: "chat.reset", chatId: "-500", messageId: 32 });
+  expect(await memory.readContext(scope)).toEqual([newLine]);
+  expect(await op(storage, { op: "context", scopeKey: scope })).toEqual({ prior: [newLine] });
+});

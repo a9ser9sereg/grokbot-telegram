@@ -232,6 +232,8 @@ export async function buildWakeEvent(options: {
     thread_id: threadId,
     wake_id: wakeId,
     exp: expSeconds,
+    ...(Number.isSafeInteger(message.message_id) && message.message_id > 0
+      ? { origin_message_id: message.message_id } : {}),
   };
   const token = await signReplyToken(config.replyTokenSecret, claims);
   const fileOptions = {

@@ -113,6 +113,9 @@ function isReplyClaims(value: unknown): value is ReplyClaims {
     typeof record.wake_id === "string" &&
     record.wake_id.length > 0 &&
     record.wake_id.length <= 80 &&
+    (record.origin_message_id === undefined ||
+      (typeof record.origin_message_id === "number" && Number.isSafeInteger(record.origin_message_id) &&
+        record.origin_message_id > 0)) &&
     typeof record.exp === "number" &&
     Number.isFinite(record.exp)
   );

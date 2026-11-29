@@ -280,7 +280,7 @@ interface SendItem {
 }
 
 interface SendPlan {
-  auth: { wakeId: string | null; expiresAtMs: number; closed: boolean };
+  auth: { wakeId: string | null; originMessageId?: number; expiresAtMs: number; closed: boolean };
   chatId: string;
   threadId: number | "invalid" | null;
   final: boolean;
@@ -298,6 +298,7 @@ interface SendPlan {
 async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   const { auth, chatId, threadId, final, requestedWakeId, idempotencyKey, items } = plan;
   const transcriptLines = items.map((item) => item.transcript);
+  const origin = auth.originMessageId ?? plan.replyTo;
 
   // One final per wake, and at most one delivery per idempotency_key. Held for the token's life.
   const sendKey = auth.wakeId
@@ -319,8 +320,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   const scope = scopeKey(chatId, typeof threadId === "number" ? threadId : null);
   const messageIds: number[] = [];
   for (const item of items) {
-    if (deps.config.openaiModel && auth.wakeId && plan.replyTo !== null &&
-        plan.replyTo <= await deps.store.contextFloor(chatId)) {
+    if (auth.wakeId && origin !== null && origin <= await deps.store.contextFloor(chatId)) {
       if (sendKey) {
         if (messageIds.length > 0) {
           await deps.store.finishSend(sendKey, { state: "ambiguous", message_ids: messageIds }, deps.now(), sendTtlMs);
@@ -354,7 +354,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
       }
       // Typing stays on: the answer did not get through. Anything that did clear typing on the clients.
       if (messageIds.length > 0) {
-        await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds, plan.replyTo);
+        await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds, origin);
         await afterMessage(deps, scope, auth.wakeId);
       }
       return json(502, {
@@ -403,7 +403,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
     await afterMessage(deps, scope, auth.wakeId);
   }
 
-  await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds, plan.replyTo);
+  await recordTranscript(deps, scope, chatId, threadId, transcriptLines, messageIds, origin);
   deps.log({ event: "send", chat_id: chatId, parts: items.length, final, silent, wake_id: auth.wakeId });
   return json(200, { ok: true, message_ids: messageIds });
 }
@@ -419,12 +419,12 @@ async function recordTranscript(
   threadId: number | "invalid" | null,
   parts: readonly string[],
   messageIds: readonly number[],
-  replyTo: number | null,
+  origin: number | null,
 ): Promise<void> {
   const shared = deps.config.sharedTranscript ? deps.transcript : null;
-  if (deps.config.openaiModel && replyTo !== null) {
+  if (origin !== null) {
     try {
-      if (replyTo <= await deps.store.contextFloor(chatId)) return;
+      if (origin <= await deps.store.contextFloor(chatId)) return;
     } catch {
       deps.log({ event: "local_transcript_failed", chat_id: chatId });
       return;
@@ -445,17 +445,16 @@ async function recordTranscript(
       date,
     });
     if (!entry) continue;
+    if (origin !== null) entry.in_reply_to_message_id = origin;
     try {
       if (deps.config.openaiModel) {
-        if (replyTo !== null) entry.in_reply_to_message_id = replyTo;
         await deps.store.pushContext(scope, entry, deps.config.contextLimit);
       }
     } catch {
       deps.log({ event: "local_transcript_failed", chat_id: chatId });
     }
     try {
-      if (shared && (!deps.config.openaiModel || replyTo === null ||
-          replyTo > await deps.store.contextFloor(chatId))) {
+      if (shared && (origin === null || origin > await deps.store.contextFloor(chatId))) {
         await shared.push(scope, entry, TRANSCRIPT_LIMIT);
       }
     } catch (err) {
@@ -575,7 +574,7 @@ async function authorize(
   threadId: number | null,
   options: { allowClosed?: boolean } = {},
 ): Promise<
-  | { ok: true; wakeId: string | null; expiresAtMs: number; closed: boolean }
+  | { ok: true; wakeId: string | null; originMessageId?: number; expiresAtMs: number; closed: boolean }
   | { ok: false; response: Response }
 > {
   if (credential.kind === "token") {
@@ -588,7 +587,8 @@ async function authorize(
     if (closed && !options.allowClosed) {
       return { ok: false, response: json(401, { ok: false, error: "wake_closed" }) };
     }
-    return { ok: true, wakeId: claims.wake_id, expiresAtMs: claims.exp * 1000, closed };
+    return { ok: true, wakeId: claims.wake_id, originMessageId: claims.origin_message_id,
+      expiresAtMs: claims.exp * 1000, closed };
   }
 
   if (!isOutboundChatAllowed(chatId, deps.config)) {

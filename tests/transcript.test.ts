@@ -357,6 +357,50 @@ describe("transcript durable object", () => {
     expect(next.prior.map((item) => item.text)).toEqual(["от человека", "я".repeat(1000)]);
   });
 
+  it("keeps messages after a delayed reset and rejects replies tied to older turns", async () => {
+    const namespace = transcriptNamespace();
+    const helen = createDurableTranscript(namespace);
+    const naomi = createDurableTranscript(namespace);
+    const scope = scopeKey("-500", null);
+    await helen.push(scope, line(31, "старая тема"), 20);
+    await naomi.push(scope, { ...line(71, "поздний старый ответ"), in_reply_to_message_id: 31 }, 20);
+    await helen.push(scope, line(72, "сообщение после /new"), 20);
+    expect(await naomi.reset(scope, 32)).toEqual({ applied: true });
+    expect(await helen.reset(scope, 32)).toEqual({ applied: false });
+    await naomi.push(scope, { ...line(73, "ещё один старый ответ"), in_reply_to_message_id: 31 }, 20);
+    const recent = await helen.push(scope, line(74, "новая тема"), 20);
+    expect(recent.prior.map(item => item.text)).toEqual(["сообщение после /new"]);
+  });
+
+  it("excludes a late Grok reply with a signed origin even when /send omits a reply id", async () => {
+    const transcript = createDurableTranscript(transcriptNamespace());
+    const scope = scopeKey("-500", null);
+    let startSend!: () => void;
+    let finishSend!: () => void;
+    const sentToTelegram = new Promise<void>(resolve => { startSend = resolve; });
+    const telegramReceipt = new Promise<void>(resolve => { finishSend = resolve; });
+    const mock = createFetchMock(async call => {
+      if (call.url.endsWith("/sendMessage")) {
+        startSend();
+        await telegramReceipt;
+        return Response.json({ ok: true, result: { message_id: 71 } });
+      }
+      if (call.url.startsWith("https://grok.example/hook")) return new Response("accepted", { status: 202 });
+      return Response.json({ ok: true, result: true });
+    });
+    const app = createTestApp({ transcript, fetchImpl: mock.fetchImpl, env: testEnv({
+      SHARED_TRANSCRIPT: "true", WAKE_NAMES: "Хелен", WAKE_ON_ANY_FROM: "42",
+    }) });
+    await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Хелен, старая тема", updateId: 1 }));
+    const late = send(app.deps, wakes(mock.calls)[0]!.reply.token, "Ответ на старую тему");
+    await sentToTelegram;
+    expect((await postUpdate(app.deps, app.tasks, groupUpdate({ text: "/new", updateId: 2 }))).status).toBe(200);
+    finishSend();
+    expect((await late).status).toBe(200);
+    const next = await transcript.push(scope, line(72, "новая тема"), 20);
+    expect(next.prior).toEqual([]);
+  });
+
   it("tells /healthz when the flag is on and the binding is missing", async () => {
     const ctx = { waitUntil: () => undefined };
     const missing = await handleCloudflare(

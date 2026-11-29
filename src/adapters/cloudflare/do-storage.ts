@@ -265,9 +265,10 @@ async function rate(storage: DoStorage, body: DoOp): Promise<{ allowed: boolean;
 async function context(storage: DoStorage, body: DoOp): Promise<{ prior: ContextMessage[] }> {
   const key = `ctx:${body.scopeKey ?? ""}`;
   const limit = body.limit ?? 10;
-  if (body.message && (body.message.in_reply_to_message_id ?? body.message.message_id) <=
-      ((await storage.get<number>("context-floor")) ?? 0)) return { prior: [] };
-  const previous = (await storage.get<ContextMessage[]>(key)) ?? [];
+  const floor = (await storage.get<number>("context-floor")) ?? 0;
+  if (body.message && (body.message.in_reply_to_message_id ?? body.message.message_id) <= floor) return { prior: [] };
+  const previous = ((await storage.get<ContextMessage[]>(key)) ?? [])
+    .filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor);
   const prior = body.message ? freshContext(previous, body.message, limit) : previous.slice(-limit);
   if (body.message) {
     await storage.put(key, [...prior, body.message].slice(-limit));
@@ -339,8 +340,14 @@ async function chatReset(storage: DoStorage, body: DoOp): Promise<{ cancelledWak
     await storage.put("context-floor", body.messageId);
   }
   const scopePrefix = `chat:${chatId}:thread:`;
-  for (const key of (await storage.list<unknown>({ prefix: `ctx:${scopePrefix}`, limit: 1000 })).keys()) {
-    await storage.delete(key);
+  const floor = body.messageId;
+  const contexts = await storage.list<ContextMessage[]>({ prefix: `ctx:${scopePrefix}`, limit: 1000 });
+  for (const [key, before] of contexts) {
+    const after = floor === undefined ? [] : before.filter(item =>
+      (item.in_reply_to_message_id ?? item.message_id) > floor);
+    if (after.length === before.length) continue;
+    if (after.length) await storage.put(key, after);
+    else await storage.delete(key);
   }
   const open = await storage.list<BurstState>({ prefix: `bo:${scopePrefix}`, limit: 1000 });
   for (const [key, state] of open) {

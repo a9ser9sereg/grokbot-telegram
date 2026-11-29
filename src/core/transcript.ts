@@ -203,8 +203,11 @@ export class MemoryTranscript implements Transcript {
     const prefix = `chat:${chatId}:thread:`;
     if ((this.floors.get(chatId) ?? 0) >= floorMessageId) return { applied: false };
     this.floors.set(chatId, floorMessageId);
-    for (const key of [...this.scopes.keys()]) {
-      if (key.startsWith(prefix)) this.scopes.delete(key);
+    for (const [key, before] of this.scopes) {
+      if (!key.startsWith(prefix)) continue;
+      const after = before.filter(item => (item.in_reply_to_message_id ?? item.message_id) > floorMessageId);
+      if (after.length) this.scopes.set(key, after);
+      else this.scopes.delete(key);
     }
     return { applied: true };
   }
