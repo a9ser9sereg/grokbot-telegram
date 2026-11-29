@@ -98,6 +98,8 @@ it.each([
   dmUpdate(`Замени в «${path}» репозитория english, но только в ветке feature «${old}» на «${replacement}».`),
   dmUpdate(`Замени в docs/my notes.md репозитория english «${old}» на «${replacement}».`),
   dmUpdate(`Замени в Guide.md! репозитория english «${old}» на «${replacement}».`),
+  dmUpdate(`Замени в Guide.md репозитория english~ «${old}» на «${replacement}».`),
+  dmUpdate(`Замени в Guide.mdрепозитория english «${old}» на «${replacement}».`),
   dmUpdate(`Замени в «${path}» репозитория english «${old}» на «${replacement}».`, 1, {
     entities: [{ type: "text_link", offset: 10, length: path.length, url: "https://github.com/example/english/blob/feature/Guide.md" }],
   }),

@@ -7,7 +7,7 @@ const ADDRESS = /^(@[a-z0-9_]+|наоми|naomi)(?:[ \t]*[,:!—][ \t]*|[ \t]+)/
 const POLITE = /^(?:пожалуйста[ ,]+|можешь[ ,]+|могла бы[ ,]+)+/iu;
 const READ = /(?<![\p{L}\p{N}_])(?:прочитай|прочитать|прочти|открой|открыть|покажи|показать|посмотри|посмотреть|глянь)(?![\p{L}\p{N}_])/giu;
 const EDIT = /(?<![\p{L}\p{N}_])(?:замени|заменить|поменяй|поменять|поправь|поправить|исправь|исправить|измени|изменить|обнови|обновить)(?![\p{L}\p{N}_])/giu;
-const REPO_NAME = /репозитори(?:и|я|й|е|ем)\s+(?:на\s+github\s+)?(?:`([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)`|«([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)»|"([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)"|([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)(?![a-z\d_./-]))/giu;
+const REPO_NAME = /(?<!\S)репозитори(?:и|я|й|е|ем)\s+(?:на\s+github\s+)?(?:`([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)`|«([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)»|"([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)"|([a-z\d_.-]+(?:\/[a-z\d_.-]+)?))(?=$|[\s,.!?])/giu;
 const QUOTED = /«([^»\n]*)»|"([^"\n]*)"|`([^`\n]*)`/gu;
 const GITHUB_URL = /https:\/\/github\.com\/[^\s<>"»`]+/gi;
 const FILE = /(?<![\p{L}\p{N}_./-])(?:readme|[\p{L}\p{N}_./-]+\.[a-z\d]+)(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}_./-])/giu;
@@ -56,7 +56,9 @@ function naturalTarget(scope: string): WorkspaceTarget | null {
     return onlyTargetWords(other) ? link : null;
   }
 
-  const repos = [...scope.matchAll(REPO_NAME)];
+  const quotedScope = [...scope.matchAll(QUOTED)];
+  const repos = [...scope.matchAll(REPO_NAME)].filter(repo =>
+    !quotedScope.some(quote => repo.index >= quote.index && repo.index < quote.index + quote[0].length));
   if (repos.length !== 1) return null;
   const repoMatch = repos[0]!;
   const identifier = repoMatch[1] ?? repoMatch[2] ?? repoMatch[3] ?? repoMatch[4]!.replace(/\.+$/, "");
