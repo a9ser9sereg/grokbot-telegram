@@ -8,7 +8,7 @@ import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
-import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner } from "./workspace.js";
+import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner, workspaceQuoted } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
 import { json, readLimitedBody } from "./http.js";
 import { forwardFocus, resolveWake } from "./focus.js";
@@ -119,7 +119,8 @@ async function handleClaimedUpdate(
 
   const privateChat = message.chat.type === "private";
   const workCommand = message.text !== undefined && workspaceCommand(deps.config, message.text, privateChat);
-  if (!workCommand && reservedWorkspaceText(messageText(message))) return json(200, { ok: true });
+  if ((!workCommand && reservedWorkspaceText(messageText(message))) ||
+      (isForwarded(message) && workspaceHistoryText(messageText(message)))) return json(200, { ok: true });
   const privateWorkspaceOwner = privateChat && workspaceOwner(deps.config, userId) &&
     workspaceChat(deps.config, message.chat.type, chatId, userId);
   const resetRequest = !edited && !isForwarded(message) && isResetRequest(message, deps.config.telegramBotUsername);
@@ -149,7 +150,7 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
   if (workCommand && (edited || isForwarded(message) || message.via_bot ||
-      message.is_from_offline || message.text !== cleanText(message.text!))) {
+      message.is_from_offline || workspaceQuoted(message) || message.text !== cleanText(message.text!))) {
     return json(200, { ok: true });
   }
   const contextMessage = workCommand ? null : contextEntry(message, deps.config);
