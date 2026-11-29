@@ -1,5 +1,5 @@
 import { EXCEL_CELLS_HEADER } from "./document-request.js";
-import { displayString, excelCellsRequest, EXCEL_CELL_FILE_LIMIT, readExcelCells } from "./excel-cells.js";
+import { displayString, excelCellsRequest, EXCEL_CELL_FILE_LIMIT, EXCEL_CELLS_COMMAND, readExcelCells } from "./excel-cells.js";
 import type { AppDeps } from "./deps.js";
 import { journalEnabled, journalLine, writeDeliveredJournal, type JournalEntry } from "./journal.js";
 import { CONTEXT_MAX_AGE_SECONDS, scopeKey } from "./store.js";
@@ -50,6 +50,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   const excel = wake.command === EXCEL_DOCUMENT_COMMAND ? answerExcelDocument(deps, wake) : null;
   const document = word ?? excel;
   const cellQuery = excelCellsRequest(config, wake);
+  if (wake.command === EXCEL_CELLS_COMMAND && !cellQuery) return failed(0, "excel_cells_rejected");
   let text: string;
   let journal: Pick<JournalEntry, "request" | "summary"> | undefined;
   if (workspace) {
@@ -64,16 +65,18 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   } else if (cellQuery) {
     const request = "Прочитать значения указанных ячеек Excel.";
     const separate = (wake.batch?.messages.length ?? 0) > 1 || Boolean(wake.batch?.omitted);
-    const bytes = !separate && cellQuery.file
+    const bytes = !separate && cellQuery.file && cellQuery.coordinates
       ? await downloadWakeFile(deps, wake, cellQuery.file, EXCEL_CELL_FILE_LIMIT).catch(() => null)
       : null;
-    const read = bytes ? readExcelCells(bytes, cellQuery) : null;
+    const read = bytes && cellQuery.coordinates ? readExcelCells(bytes, cellQuery.coordinates) : null;
     if (read) {
       text = [EXCEL_CELLS_HEADER, "Лист " + displayString(read.sheet),
         ...read.cells.map(cell => cell.address + " — " + cell.value +
           (cell.cached ? " (сохранённый результат формулы)" : ""))].join("\n");
     } else if (separate || !cellQuery.file) {
       text = "Пришли отдельный запрос ответом на одну книгу .xlsx или одним сообщением с книгой и адресами ячеек.";
+    } else if (!cellQuery.coordinates) {
+      text = "Укажи до 10 отдельных адресов, например: «Какие значения в ячейках B3 и C2?»";
     } else {
       text = "Не смогла прочитать указанные ячейки. Проверь, что имя листа совпадает и книга .xlsx открывается. Лимит файла 4 МБ.";
     }

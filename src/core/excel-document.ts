@@ -7,7 +7,7 @@ import { workspaceAddress } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
 
 export const EXCEL_DOCUMENT_COMMAND = "naomi:document:excel";
-export const EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+export { EXCEL_MIME } from "./document-request.js";
 const MAX_ROWS = 60;
 const MAX_COLUMNS = 12;
 const SHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";

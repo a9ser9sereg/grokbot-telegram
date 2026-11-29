@@ -1,6 +1,7 @@
+import { extractFiles } from "./files.js";
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
-import { documentRequestLabel, EXCEL_CELLS_HEADER } from "./document-request.js";
+import { documentRequestLabel, excelCellIntent, EXCEL_CELLS_HEADER, isExcelWorkbook } from "./document-request.js";
 import { journalLine } from "./journal.js";
 import { cleanText } from "./text.js";
 import type { TelegramMessage, WakeEvent } from "./types.js";
@@ -28,24 +29,31 @@ export function workspaceHistoryText(text: string): boolean {
     message.startsWith(WORKSPACE_READ_HEADER + "\n") || message.startsWith(EXCEL_CELLS_HEADER + "\n");
 }
 
+function privateExcelCellSource(parent: TelegramMessage): boolean {
+  return excelCellIntent(parent.text ?? parent.caption ?? "") !== null &&
+    extractFiles(parent, Number.MAX_SAFE_INTEGER).some(file => file.kind === "document" && isExcelWorkbook(file.file_name, file.mime_type));
+}
+
 export function workspaceReplyLabel(parent: TelegramMessage): string | null {
   const text = parent.text ?? parent.caption ?? "";
   if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
   if (parent.from?.is_bot && text.startsWith(EXCEL_CELLS_HEADER + "\n")) return EXCEL_CELLS_HEADER;
+  if (privateExcelCellSource(parent)) return "Запрос значений ячеек Excel";
   const document = documentRequestLabel(text);
   if (document) return document;
   if (workspaceHistoryText(text) || (parent.chat?.type === "private" && naturalWorkspaceRequest(text))) return "Запрос к GitHub";
   return null;
 }
 
-export function sanitizeWorkspaceReply(message: TelegramMessage): TelegramMessage {
+export function sanitizeWorkspaceReply(message: TelegramMessage, keepExcelSource = false): TelegramMessage {
   const parent = message.reply_to_message;
   if (!parent) return message;
   const label = workspaceReplyLabel(parent);
   if (!label) return message;
   return {
     ...message,
-    reply_to_message: { ...parent, text: label, caption: undefined },
+    reply_to_message: { ...parent, text: label, caption: undefined,
+      ...(!keepExcelSource && privateExcelCellSource(parent) ? { document: undefined } : {}) },
     quote: message.quote && { ...message.quote, text: label },
   };
 }

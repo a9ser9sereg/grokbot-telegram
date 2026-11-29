@@ -1,9 +1,10 @@
 import { strToU8, zipSync } from "fflate";
 import { expect, it } from "vitest";
+import { handleRequest } from "../src/core/handler.js";
 import { buildExcelDocument } from "../src/core/excel-document.js";
 import { readExcelCells } from "../src/core/excel-cells.js";
 import { scopeKey } from "../src/core/store.js";
-import { createFetchMock, createTestApp, defaultResponse, groupUpdate, postUpdate, testEnv } from "./helpers.js";
+import { createFetchMock, createTestApp, defaultResponse, groupUpdate, postUpdate, settle, testEnv, webhookRequest, NOW } from "./helpers.js";
 
 const workbook = new Uint8Array(buildExcelDocument({ name: "Контроль", rows: [
   ["Этап", "Дней", "Код"], ["Сборка", 2, "007"], ["Проверка", 1.5, "011"],
@@ -109,4 +110,69 @@ it("rejects unsupported ZIP and XML, external targets and oversized decompressed
   ]) {
     expect(readExcelCells(input, { addresses: ["A1"] })).toBeNull();
   }
+});
+
+it("keeps a captioned exact read out of an ordinary burst and future recent media or quotes", async () => {
+  const fetch = createFetchMock(call => {
+    if (call.url.endsWith("/getFile")) return Response.json({ ok: true, result: { file_path: "documents/book.xlsx" } });
+    if (call.url.includes("/file/bot")) return new Response(workbook);
+    if (call.url === responses) return Response.json({ output: [
+      { type: "message", content: [{ type: "output_text", text: JSON.stringify({
+        reply: "Уточнила.", request: "Уточнить.", summary: "Ответила." }),
+      }] },
+    ] });
+    if (call.url.endsWith("/sendMessage")) {
+      const body = call.body as { reply_parameters: { message_id: number } };
+      return Response.json({ ok: true, result: { message_id: body.reply_parameters.message_id + 200 } });
+    }
+    return defaultResponse(call, 1);
+  });
+  let now = NOW;
+  let finishSleep: (() => void) | undefined;
+  const app = createTestApp({ env: { ...env, BATCH_WINDOW_SECONDS: "4" }, fetchImpl: fetch.fetchImpl,
+    now: () => now, sleep: () => new Promise(resolve => { finishSleep = resolve; }) });
+  app.deps.enqueueJournal = async () => undefined;
+  const ordinary = groupUpdate({ text: "Наоми, обычный вопрос.", updateId: 1 });
+  const caption = groupUpdate({ text: "", updateId: 2 });
+  caption.message = { ...caption.message!, text: undefined, caption: request, document };
+  await handleRequest(webhookRequest(ordinary), app.deps);
+  await handleRequest(webhookRequest(caption), app.deps);
+  now += 5_000;
+  finishSleep?.();
+  await settle(app.tasks);
+  expect(fetch.calls.filter(call => call.url === responses)).toHaveLength(1);
+  expect(fetch.calls.find(call => call.url.endsWith("/sendMessage") &&
+    JSON.stringify(call.body).includes("Ячейки Excel из вложения"))?.body).toMatchObject({
+    reply_parameters: { message_id: 32 },
+  });
+  expect(JSON.stringify(await app.deps.store.readContext(scopeKey("-500", null)))).not.toContain(document.file_id);
+
+  const follow = groupUpdate({ text: "Наоми, объясни.", updateId: 3, replyTo: { ...caption.message } });
+  await handleRequest(webhookRequest(follow), app.deps);
+  now += 5_000;
+  finishSleep?.();
+  await settle(app.tasks);
+  const modelCalls = fetch.calls.filter(call => call.url === responses);
+  expect(modelCalls).toHaveLength(2);
+  expect(modelCalls.every(call => !JSON.stringify(call.body).includes("input_file"))).toBe(true);
+  expect(fetch.calls.filter(call => call.url.endsWith("/getFile"))).toHaveLength(1);
+});
+
+it("returns deterministic usage for too many addresses without downloading the workbook", async () => {
+  const app = createTestApp({ env });
+  app.deps.enqueueJournal = async () => undefined;
+  const text = "Наоми, назови значения ячеек " + Array.from({ length: 11 }, (_, idx) => "A" + (idx + 1)).join(", ");
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text, replyTo: { message_id: 22, document } }));
+  expect(app.calls.some(call => call.url === responses || call.url.endsWith("/getFile"))).toBe(false);
+  expect(app.calls.find(call => call.url.endsWith("/sendMessage"))?.body).toMatchObject({
+    text: expect.stringContaining("до 10 отдельных адресов"),
+  });
+});
+
+it("bounds rendered text including escaped characters so replies stay in one labeled message", () => {
+  const bytes = new Uint8Array(buildExcelDocument({ name: "Контроль",
+    rows: [Array.from({ length: 10 }, (_, idx) => "Код " + idx), Array(10).fill(String.fromCharCode(0x202e).repeat(240))] }));
+  const cells = readExcelCells(bytes, { addresses: Array.from("ABCDEFGHIJ", col => col + "2") })?.cells;
+  expect(cells).toHaveLength(10);
+  expect(cells?.every(cell => cell.value === "текст слишком длинный для ответа")).toBe(true);
 });

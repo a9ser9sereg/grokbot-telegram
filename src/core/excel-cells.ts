@@ -1,11 +1,12 @@
 import { unzipSync } from "fflate";
 import { SaxesParser, type SaxesTagNS } from "saxes";
+import { excelCellIntent, isExcelWorkbook } from "./document-request.js";
 import type { Config } from "./config.js";
-import { EXCEL_MIME } from "./excel-document.js";
 import type { WakeEvent, WakeFile } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
 
+export const EXCEL_CELLS_COMMAND = "naomi:cells:excel";
 export const EXCEL_CELL_FILE_LIMIT = 4 * 1024 * 1024;
 const MAX_XML_BYTES = 4 * 1024 * 1024;
 const MAX_XML_NODES = 65_000;
@@ -17,29 +18,38 @@ const OFFICE = [
 const SHEET = ["http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main"];
 const PACKAGE = ["http://schemas.openxmlformats.org/package/2006/relationships", "http://purl.oclc.org/ooxml/package/relationships"];
 const CELL = /^(\$?[a-z]{1,3})\$?([1-9]\d{0,6})$/iu;
-const REQUEST = /^(?:пожалуйста,?\s+)?(?:открой\s+(?:именно\s+)?(?:вложенн(?:ую\s+книгу|ый\s+файл)\s+)?(?:excel|xlsx)[.!]\s+)?(?:(?:какие\s+)?значени[ея]\s+(?:в\s+)?ячейк(?:е|ах)|(?:покажи|прочитай|назови|скажи)\s+(?:значени[ея]\s+(?:в\s+)?)?(?:ячейк(?:у|и|е|ах)|ячеек))\s+([^\r\n«»"!?]+?)(?:\s+(?:на\s+листе|листа)\s+(?:«([^»\r\n]{1,31})»|"([^"\r\n]{1,31})"))?\s*[.?!]?$/iu;
+const PARAMETERS = /^\s+([^\r\n«»"!?]+?)(?:\s+(?:на\s+листе|листа)\s+(?:«([^»\r\n]{1,31})»|"([^"\r\n]{1,31})"))?\s*[.?!]?$/iu;
 
-type Query = { addresses: string[]; sheet?: string; file?: WakeFile };
+type Coordinates = { addresses: string[]; sheet?: string };
+type Query = { file?: WakeFile; coordinates: Coordinates | null };
 type CellValue = { address: string; value: string; cached?: boolean };
 type Xml = { tag: SaxesTagNS; children: Xml[]; text: string };
 
+export function excelCellsCommand(config: Config, text: string, privateChat: boolean, repliesToNaomi: boolean): boolean {
+  if (!config.openaiModel || !config.openaiExcelDocument || excelCellIntent(text) === null) return false;
+  const { addressee } = workspaceAddress(text);
+  return addressee ? ["наоми", "naomi", "@" + config.telegramBotUsername.toLowerCase()].includes(addressee)
+    : privateChat || repliesToNaomi;
+}
+
 export function excelCellsRequest(config: Config, wake: WakeEvent): Query | null {
-  if (!config.openaiExcelDocument || wake.command || wake.message.forward_origin ||
+  if (!config.openaiExcelDocument || wake.command !== EXCEL_CELLS_COMMAND || wake.message.forward_origin ||
       !workspaceOwner(config, wake.from?.id) || !workspaceChat(config, wake.chat.type, wake.chat.id, wake.from?.id)) return null;
-  const { addressee, body } = workspaceAddress(wake.message.text);
-  if (addressee && !["наоми", "naomi", "@" + config.telegramBotUsername.toLowerCase()].includes(addressee)) return null;
-  const match = body.length <= 360 ? REQUEST.exec(body.trim()) : null;
-  if (!match) return null;
-  const addresses = match[1]!.trim().split(/\s*,\s*|\s+и\s+/iu);
-  if (addresses.length > MAX_CELLS || !addresses.every(address => CELL.test(address))) return null;
+  const parameters = excelCellIntent(wake.message.text);
+  if (parameters === null) return null;
+  const match = parameters.length <= 360 ? PARAMETERS.exec(parameters) : null;
+  const addresses = match?.[1]?.trim().split(/\s*,\s*|\s+и\s+/iu) ?? [];
+  const valid = addresses.length > 0 && addresses.length <= MAX_CELLS && addresses.every(address => CELL.test(address));
   const fileIsWorkbook = (file: WakeFile) => file.kind === "document" &&
-    (/\.xlsx$/iu.test(file.file_name ?? "") || file.mime_type === EXCEL_MIME);
+    isExcelWorkbook(file.file_name, file.mime_type);
   const direct = wake.message.files.filter(fileIsWorkbook);
   const quoted = (wake.message.reply_to?.files ?? []).filter(fileIsWorkbook);
   // A reply is an explicit selection. Never take a workbook from ambient history.
   const selected = wake.message.reply_to ? quoted : direct;
   const file = selected.length === 1 && (!wake.message.reply_to || direct.length === 0) ? selected[0] : undefined;
-  return { addresses: [...new Set(addresses.map(address => address.toUpperCase().replaceAll("$", "")))], sheet: match[2] ?? match[3], file };
+  return { file, coordinates: valid && match
+    ? { addresses: [...new Set(addresses.map(address => address.toUpperCase().replaceAll("$", "")))], sheet: match[2] ?? match[3] }
+    : null };
 }
 
 function invalid(): never {
@@ -151,8 +161,9 @@ function stringValue(node: Xml): string {
 
 export function displayString(value: string): string {
   if (value.length > 240) return "текст длиннее 240 символов";
-  return JSON.stringify(value)
+  const escaped = JSON.stringify(value)
     .replace(/[\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]/gu, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+  return escaped.length <= 240 ? escaped : "текст слишком длинный для ответа";
 }
 
 function columnNumber(letters: string): number {
@@ -167,7 +178,7 @@ function columnLetters(column: number): string {
   return letters;
 }
 
-export function readExcelCells(bytes: Uint8Array, query: Pick<Query, "addresses" | "sheet">): { sheet: string; cells: CellValue[] } | null {
+export function readExcelCells(bytes: Uint8Array, query: Coordinates): { sheet: string; cells: CellValue[] } | null {
   try {
     const read = openArchive(bytes);
     const rootRel = relation(read("_rels/.rels", "Relationships", PACKAGE), "officeDocument");
