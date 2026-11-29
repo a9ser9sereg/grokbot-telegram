@@ -36,7 +36,8 @@ function validDraft(value: unknown): value is WordDraft {
   return typeof draft.title === "string" && Boolean(draft.title.trim()) &&
     draft.title.length <= 120 && !draft.title.includes("\n") &&
     Array.isArray(draft.paragraphs) && draft.paragraphs.length > 0 && draft.paragraphs.length <= MAX_PARAGRAPHS &&
-    draft.paragraphs.every(line => typeof line === "string" && Boolean(line.trim()) && line.length <= 2000) &&
+    draft.paragraphs.every(line => typeof line === "string" && line.length <= 2000) &&
+    draft.paragraphs.some(line => line.trim()) &&
     draft.paragraphs.join("\n").length <= 9000;
 }
 
@@ -117,7 +118,7 @@ export async function answerWordDocument(deps: AppDeps, wake: WakeEvent): Promis
   try {
     const draft = literal
       ? { title: literal.titleRussian ?? literal.titlePlain ?? "Документ",
-        paragraphs: (literal.bodyRussian ?? literal.bodyPlain ?? "").split(/\n+/u).filter(line => line.trim()) }
+        paragraphs: (literal.bodyRussian ?? literal.bodyPlain ?? "").split("\n") }
       : await draftWithModel(deps, brief);
     if (!validDraft(draft)) return ask;
     const safeDraft = { title: cleanText(draft.title, 120), paragraphs: draft.paragraphs.map(line => cleanText(line, 2000)) };
