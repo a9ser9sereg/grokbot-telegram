@@ -8,7 +8,7 @@ import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
-import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceOwner } from "./workspace.js";
+import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
 import { json, readLimitedBody } from "./http.js";
 import { forwardFocus, resolveWake } from "./focus.js";
@@ -302,7 +302,7 @@ async function rememberContext(
     if (!deps.config.openaiModel) return { shortTerm: recorded.prior, preceding: recorded.preceding };
     const floor = await deps.store.contextFloor(chatId);
     const shortTerm = [...new Map([...local, ...recorded.prior].map(item => [item.message_id, item])).values()]
-      .filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor)
+      .filter(item => !workspaceHistoryText(item.text) && (item.in_reply_to_message_id ?? item.message_id) > floor)
       .sort((left, right) => left.message_id - right.message_id)
       .slice(-deps.config.contextLimit);
     return { shortTerm, preceding: recorded.preceding.filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor) };

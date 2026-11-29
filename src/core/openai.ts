@@ -7,7 +7,7 @@ import { readLimitedBytes } from "./http.js";
 import { CONTEXT_TEXT_LIMIT } from "./payload.js";
 import { handleFileDownload, handleSend } from "./outbound.js";
 import type { WakeEvent, WakeFile } from "./types.js";
-import { answerWorkspace, WORKSPACE_GITHUB_COMMAND } from "./workspace.js";
+import { answerWorkspace, WORKSPACE_GITHUB_COMMAND, workspaceHistoryText } from "./workspace.js";
 
 const INSTRUCTIONS = [
   "Ты Наоми, четвёртая помощница в Telegram-группе «Помощницы». Другие участницы: Хелен, Эмбер и Лиана.",
@@ -237,6 +237,7 @@ async function freshHistory(
   const first = oldestMessageId(wake);
   const cutoff = (wake.message.date ?? Math.floor(deps.now() / 1000)) - CONTEXT_MAX_AGE_SECONDS;
   const prior = [...wake.short_term, ...local].filter(item =>
+    !workspaceHistoryText(item.text) &&
     (item.in_reply_to_message_id ?? item.message_id) > floor &&
     (item.date === null || item.date >= cutoff) &&
     (item.message_id < first || (item.from?.is_bot === true &&

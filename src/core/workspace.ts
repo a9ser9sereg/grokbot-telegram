@@ -19,6 +19,11 @@ export function reservedWorkspaceText(text: string): boolean {
   return COMMAND.test(cleanText(text));
 }
 
+export function workspaceHistoryText(text: string): boolean {
+  const message = text.startsWith("[forwarded] ") ? text.slice("[forwarded] ".length) : text;
+  return reservedWorkspaceText(message) || message.startsWith(WORKSPACE_READ_HEADER + "\n");
+}
+
 export function workspaceReplyLabel(parent: TelegramMessage): string | null {
   const text = parent.text ?? parent.caption ?? "";
   if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;

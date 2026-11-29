@@ -108,6 +108,10 @@ it("keeps a quoted GitHub preview out of a subsequent model request", async () =
     return defaultResponse(call, 1);
   });
   const app = createTestApp({ env: testEnv({ ...auth, BATCH_WINDOW_SECONDS: "0" }), fetchImpl: mock.fetchImpl });
+  await app.deps.store.pushContext(scopeKey("-500", null), {
+    message_id: 13, date: null, text: "/github@testbot edit english Guide.md\npeer-old-value\npeer-new-value", from: null,
+    message_thread_id: null,
+  }, 10);
   const reply = groupUpdate({ text: "Что дальше?", replyTo: {
     message_id: 14,
     from: { id: 100, is_bot: true, first_name: "Naomi", username: "testbot" },
@@ -117,6 +121,7 @@ it("keeps a quoted GitHub preview out of a subsequent model request", async () =
   expect(modelInput).toBeDefined();
   expect(JSON.stringify(modelInput)).toContain("GitHub · чтение файла");
   expect(JSON.stringify(modelInput)).not.toContain("private-preview-only-in-telegram");
+  expect(JSON.stringify(modelInput)).not.toContain("peer-old-value");
 });
 
 it("does not create a GitHub branch after a conversation reset during the read", async () => {
