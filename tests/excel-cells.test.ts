@@ -1,0 +1,112 @@
+import { strToU8, zipSync } from "fflate";
+import { expect, it } from "vitest";
+import { buildExcelDocument } from "../src/core/excel-document.js";
+import { readExcelCells } from "../src/core/excel-cells.js";
+import { scopeKey } from "../src/core/store.js";
+import { createFetchMock, createTestApp, defaultResponse, groupUpdate, postUpdate, testEnv } from "./helpers.js";
+
+const workbook = new Uint8Array(buildExcelDocument({ name: "Контроль", rows: [
+  ["Этап", "Дней", "Код"], ["Сборка", 2, "007"], ["Проверка", 1.5, "011"],
+] }));
+const request = "Наоми, открой именно вложенную книгу Excel. Какие значения в ячейках B3 и C2?";
+const env = testEnv({ OPENAI_MODEL: "gpt-4.1-mini", OPENAI_API_KEY: "test-openai-key", WAKE_NAMES: "Наоми",
+  OPENAI_EXCEL_DOCUMENT: "true", WAKE_ON_ANY_FROM: "42", BATCH_WINDOW_SECONDS: "0",
+  VAULT_GITHUB_REPO: "example/vault", VAULT_GITHUB_TOKEN: "test-vault-token" });
+const document = { file_id: "xlsx_quote", file_name: "attachment.xlsx", file_size: workbook.length };
+const responses = "https://api.openai.com/v1/responses";
+
+it("reads the replied-to workbook by exact coordinate and keeps values out of the model, context and journal", async () => {
+  const fetch = createFetchMock(call => {
+    if (call.url.endsWith("/getFile")) {
+      expect(call.body).toMatchObject({ file_id: document.file_id });
+      return Response.json({ ok: true, result: { file_path: "documents/book.xlsx" } });
+    }
+    if (call.url.includes("/file/bot")) return new Response(workbook);
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  const journal: unknown[] = [];
+  app.deps.enqueueJournal = async item => { journal.push(item); };
+  const update = groupUpdate({ text: request, threadId: 13, replyTo: { message_id: 11, document } });
+  await postUpdate(app.deps, app.tasks, update);
+  expect(fetch.calls.some(call => call.url === responses)).toBe(false);
+  expect(fetch.calls.filter(call => call.url.endsWith("/sendMessage"))).toHaveLength(1);
+  expect(fetch.calls.find(call => call.url.endsWith("/sendMessage"))?.body).toMatchObject({
+    text: 'Ячейки Excel из вложения\nЛист "Контроль"\nB3 — 1,5\nC2 — "007"',
+    message_thread_id: 13, reply_parameters: { message_id: 31 },
+  });
+  expect(journal).toHaveLength(1);
+  expect(JSON.stringify(journal)).toContain("Прочитала указанные ячейки из вложенной книги Excel.");
+  expect(JSON.stringify(journal)).not.toContain("007");
+  expect(JSON.stringify(await app.deps.store.readContext(scopeKey("-500", 13)))).not.toContain("007");
+});
+
+it("sanitizes later Telegram quotes of a cell reply before giving the model context", async () => {
+  const fetch = createFetchMock(call => call.url === responses ? Response.json({ output: [
+    { type: "message", content: [{ type: "output_text", text: JSON.stringify({
+      reply: "Это результат чтения книги.", request: "Уточнить результат.", summary: "Объяснила источник." }),
+    }] },
+  ] }) : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  app.deps.enqueueJournal = async () => undefined;
+  const update = groupUpdate({ text: "Наоми, откуда эти данные?", replyTo: {
+    message_id: 12, from: { id: 999, first_name: "Naomi", is_bot: true },
+    text: 'Ячейки Excel из вложения\nЛист "Контроль"\nC2 — "007"',
+  } });
+  await postUpdate(app.deps, app.tasks, { ...update, message: { ...update.message, quote: { text: "007" } } });
+  const model = JSON.stringify(fetch.calls.find(call => call.url === responses)?.body);
+  expect(model).toContain("Ячейки Excel из вложения");
+  expect(model).not.toContain("007");
+});
+
+it("asks for one attached workbook without selecting recent media or using the model", async () => {
+  const app = createTestApp({ env });
+  app.deps.enqueueJournal = async () => undefined;
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: request }));
+  expect(app.calls.some(call => call.url === responses || call.url.endsWith("/getFile"))).toBe(false);
+  expect(app.calls.find(call => call.url.endsWith("/sendMessage"))?.body).toMatchObject({
+    text: expect.stringContaining("ответом на одну книгу"),
+  });
+});
+
+const p = "http://schemas.openxmlformats.org/package/2006/relationships";
+const r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+function thirdPartyWorkbook(shared?: string, target = "/sheet.xml"): Uint8Array {
+  const parts = {
+    "_rels/.rels": `<Relationships xmlns="${p}"><Relationship Id="a" Target="files/book.xml" Type="${r}/officeDocument"/></Relationships>`,
+    "files/book.xml": `<workbook xmlns="${s}" xmlns:rel="${r}"><sheets><sheet name="Скрытый" sheetId="1" state="hidden" rel:id="missing"/><sheet name="Видимый" sheetId="2" rel:id="b"/></sheets></workbook>`,
+    "files/_rels/book.xml.rels": `<Relationships xmlns="${p}"><Relationship Id="b" Target="${target}" Type="${r}/worksheet"/><Relationship Id="c" Target="strings.xml" Type="${r}/sharedStrings"/></Relationships>`,
+    "sheet.xml": `<worksheet xmlns="${s}"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="b"><v>1</v></c><c r="F1"><f>2+3</f><v>5</v></c><c r="G1"><f>2+4</f></c></row></sheetData></worksheet>`,
+    "files/strings.xml": shared ?? `<sst xmlns="${s}"><si><r><t>00</t></r><r><t>7 &amp; _x005F_x000A_</t></r><rPh><t>не часть строки</t></rPh></si></sst>`,
+  };
+  return zipSync(Object.fromEntries(Object.entries(parts).map(([name, xml]) => [name, strToU8(xml)])));
+}
+
+it("resolves workbook and sheet relationships, shared rich strings, sparse cells and cached formulas", () => {
+  expect(readExcelCells(thirdPartyWorkbook(), { addresses: ["A1", "B1", "C1", "F1", "G1", "XFE1"] })).toEqual({
+    sheet: "Видимый",
+    cells: [
+      { address: "A1", value: '"007 & _x000A_"', cached: false },
+      { address: "B1", value: "пусто" },
+      { address: "C1", value: "ИСТИНА", cached: false },
+      { address: "F1", value: "5", cached: true },
+      { address: "G1", value: "у формулы нет сохранённого результата" },
+      { address: "XFE1", value: "адрес вне листа" },
+    ],
+  });
+  expect(readExcelCells(thirdPartyWorkbook(), { addresses: ["A1"], sheet: "видимый" })?.sheet).toBe("Видимый");
+  expect(readExcelCells(thirdPartyWorkbook(), { addresses: ["A1"], sheet: "Нет" })).toBeNull();
+});
+
+it("rejects unsupported ZIP and XML, external targets and oversized decompressed parts", () => {
+  for (const input of [
+    new Uint8Array([80, 75, 3, 4]),
+    thirdPartyWorkbook(undefined, "https://example.com"),
+    thirdPartyWorkbook(`<!DOCTYPE sst><sst xmlns="${s}"/>`),
+    thirdPartyWorkbook(`<sst xmlns="${s}"><si><t>${"0".repeat(4 * 1024 * 1024)}</t></si></sst>`),
+  ]) {
+    expect(readExcelCells(input, { addresses: ["A1"] })).toBeNull();
+  }
+});

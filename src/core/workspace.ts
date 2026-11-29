@@ -1,6 +1,6 @@
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
-import { documentRequestLabel } from "./document-request.js";
+import { documentRequestLabel, EXCEL_CELLS_HEADER } from "./document-request.js";
 import { journalLine } from "./journal.js";
 import { cleanText } from "./text.js";
 import type { TelegramMessage, WakeEvent } from "./types.js";
@@ -25,12 +25,13 @@ export function reservedWorkspaceText(text: string): boolean {
 export function workspaceHistoryText(text: string): boolean {
   const message = text.startsWith("[forwarded] ") ? text.slice("[forwarded] ".length) : text;
   return Boolean(documentRequestLabel(message)) || reservedWorkspaceText(message) || naturalWorkspaceRequest(cleanText(message))?.command != null ||
-    message.startsWith(WORKSPACE_READ_HEADER + "\n");
+    message.startsWith(WORKSPACE_READ_HEADER + "\n") || message.startsWith(EXCEL_CELLS_HEADER + "\n");
 }
 
 export function workspaceReplyLabel(parent: TelegramMessage): string | null {
   const text = parent.text ?? parent.caption ?? "";
   if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
+  if (parent.from?.is_bot && text.startsWith(EXCEL_CELLS_HEADER + "\n")) return EXCEL_CELLS_HEADER;
   const document = documentRequestLabel(text);
   if (document) return document;
   if (workspaceHistoryText(text) || (parent.chat?.type === "private" && naturalWorkspaceRequest(text))) return "Запрос к GitHub";

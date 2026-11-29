@@ -1,3 +1,5 @@
+import { EXCEL_CELLS_HEADER } from "./document-request.js";
+import { displayString, excelCellsRequest, EXCEL_CELL_FILE_LIMIT, readExcelCells } from "./excel-cells.js";
 import type { AppDeps } from "./deps.js";
 import { journalEnabled, journalLine, writeDeliveredJournal, type JournalEntry } from "./journal.js";
 import { CONTEXT_MAX_AGE_SECONDS, scopeKey } from "./store.js";
@@ -47,6 +49,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   const word = wake.command === WORD_DOCUMENT_COMMAND ? await answerWordDocument(deps, wake) : null;
   const excel = wake.command === EXCEL_DOCUMENT_COMMAND ? answerExcelDocument(deps, wake) : null;
   const document = word ?? excel;
+  const cellQuery = excelCellsRequest(config, wake);
   let text: string;
   let journal: Pick<JournalEntry, "request" | "summary"> | undefined;
   if (workspace) {
@@ -58,6 +61,24 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   } else if (document) {
     text = document.reply;
     if (logging) journal = { request: document.request, summary: document.summary };
+  } else if (cellQuery) {
+    const request = "Прочитать значения указанных ячеек Excel.";
+    const separate = (wake.batch?.messages.length ?? 0) > 1 || Boolean(wake.batch?.omitted);
+    const bytes = !separate && cellQuery.file
+      ? await downloadWakeFile(deps, wake, cellQuery.file, EXCEL_CELL_FILE_LIMIT).catch(() => null)
+      : null;
+    const read = bytes ? readExcelCells(bytes, cellQuery) : null;
+    if (read) {
+      text = [EXCEL_CELLS_HEADER, "Лист " + displayString(read.sheet),
+        ...read.cells.map(cell => cell.address + " — " + cell.value +
+          (cell.cached ? " (сохранённый результат формулы)" : ""))].join("\n");
+    } else if (separate || !cellQuery.file) {
+      text = "Пришли отдельный запрос ответом на одну книгу .xlsx или одним сообщением с книгой и адресами ячеек.";
+    } else {
+      text = "Не смогла прочитать указанные ячейки. Проверь, что имя листа совпадает и книга .xlsx открывается. Лимит файла 4 МБ.";
+    }
+    if (logging) journal = { request, summary: read ? "Прочитала указанные ячейки из вложенной книги Excel." :
+      "Не смогла прочитать указанные ячейки Excel." };
   } else try {
     const attachments = await readAttachments(deps, wake);
     if (await wasReset(deps, wake)) return await finishReset(deps, wake);
@@ -163,7 +184,8 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
         text,
         final: true,
       }),
-    }), deps, workspace ? { transcriptText: "Обработала команду GitHub." } : undefined);
+    }), deps, workspace ? { transcriptText: "Обработала команду GitHub." } :
+      cellQuery ? { transcriptText: journal?.summary ?? "Обработала запрос по ячейкам Excel." } : undefined);
     const result = await sent.json() as { ambiguous?: boolean; error?: string; sent_parts?: number };
     if (sent.ok && entry && !queued) {
       await retryJournalFallback(deps, entry);
@@ -417,6 +439,21 @@ async function transcribe(deps: AppDeps, bytes: Uint8Array, mime: string): Promi
   return typeof text === "string" ? cleanText(text, 6000).trim() || null : null;
 }
 
+async function downloadWakeFile(deps: AppDeps, wake: WakeEvent, file: WakeFile, limit: number): Promise<Uint8Array | null> {
+  const url = file.download_url;
+  if (!url || (file.size ?? 0) > limit) return null;
+  const response = await handleFileDownload(new Request(url, {
+    headers: { authorization: `Bearer ${wake.reply.token}` },
+  }), deps);
+  if (!response.ok || !response.body) return null;
+  if (Number(response.headers.get("content-length")) > limit) {
+    await response.body.cancel();
+    return null;
+  }
+  const result = await readLimitedBytes(new Request(url, { method: "POST", body: response.body, duplex: "half" }), limit);
+  return result.ok && result.bytes.length > 0 ? result.bytes : null;
+}
+
 async function readAttachments(deps: AppDeps, wake: WakeEvent): Promise<Attachments> {
   const candidates: WakeFile[] = [
     ...(wake.batch?.messages ?? [wake.message]).flatMap(message => message.files),
@@ -437,28 +474,16 @@ async function readAttachments(deps: AppDeps, wake: WakeEvent): Promise<Attachme
     if ((!image && !voice && !documentType && mime !== "application/pdf") || !url || seen.has(url) || (file.size ?? 0) > remaining) continue;
     seen.add(url);
     try {
-      const response = await handleFileDownload(new Request(url, {
-        headers: { authorization: `Bearer ${wake.reply.token}` },
-      }), deps);
-      if (!response.ok || !response.body) continue;
-      if (Number(response.headers.get("content-length")) > remaining) {
-        await response.body.cancel();
-        continue;
-      }
-      const result = await readLimitedBytes(new Request(url, {
-        method: "POST",
-        body: response.body,
-        duplex: "half",
-      }), remaining);
-      if (!result.ok || result.bytes.length === 0) continue;
-      remaining -= result.bytes.length;
+      const bytes = await downloadWakeFile(deps, wake, file, remaining);
+      if (!bytes) continue;
+      remaining -= bytes.length;
       if (voice) {
-        attachments.voice.set(url, await transcribe(deps, result.bytes, mime));
+        attachments.voice.set(url, await transcribe(deps, bytes, mime));
         continue;
       }
       let binary = "";
-      for (let offset = 0; offset < result.bytes.length; offset += 8192) {
-        binary += String.fromCharCode(...result.bytes.subarray(offset, offset + 8192));
+      for (let offset = 0; offset < bytes.length; offset += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
       }
       const data = `data:${mime};base64,${btoa(binary)}`;
       const name = file.file_name || (image ? `image.${mime.split("/")[1]}` : "document.pdf");
