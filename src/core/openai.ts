@@ -8,6 +8,7 @@ import { CONTEXT_TEXT_LIMIT } from "./payload.js";
 import { handleFileDownload, handleSend } from "./outbound.js";
 import type { WakeEvent, WakeFile } from "./types.js";
 import { answerWorkspace, WORKSPACE_GITHUB_COMMAND, workspaceHistoryText } from "./workspace.js";
+import { answerWebSearch, WEB_SEARCH_COMMAND } from "./web-search.js";
 
 const INSTRUCTIONS = [
   "Ты Наоми, четвёртая помощница в Telegram-группе «Помощницы». Другие участницы: Хелен, Эмбер и Лиана.",
@@ -40,11 +41,15 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   }
   const workspace = workspaceWake ? await answerWorkspace(deps, wake) : null;
   if (workspaceWake && !workspace) return failed(0, "workspace_rejected");
+  const webSearch = wake.command === WEB_SEARCH_COMMAND ? await answerWebSearch(deps, wake) : null;
   let text: string;
   let journal: Pick<JournalEntry, "request" | "summary"> | undefined;
   if (workspace) {
     text = workspace.reply;
     if (logging) journal = { request: workspace.request, summary: workspace.summary };
+  } else if (webSearch) {
+    text = webSearch.reply;
+    if (logging) journal = { request: webSearch.request, summary: webSearch.summary };
   } else try {
     const attachments = await readAttachments(deps, wake);
     if (await wasReset(deps, wake)) return await finishReset(deps, wake);

@@ -8,6 +8,7 @@ import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
+import { WEB_SEARCH_COMMAND, webSearchRequest } from "./web-search.js";
 import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner, workspaceQuoted } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
 import { json, readLimitedBody } from "./http.js";
@@ -118,7 +119,10 @@ async function handleClaimedUpdate(
   }
 
   const privateChat = message.chat.type === "private";
-  const workCommand = message.text !== undefined && workspaceCommand(deps.config, message.text, privateChat);
+  const ownText = message.text ?? "";
+  const directCommand = webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
+    : workspaceCommand(deps.config, ownText, privateChat) ? WORKSPACE_GITHUB_COMMAND : null;
+  const workCommand = directCommand !== null;
   if ((!workCommand && reservedWorkspaceText(messageText(message))) ||
       (isForwarded(message) && workspaceHistoryText(messageText(message)))) return json(200, { ok: true });
   const privateWorkspaceOwner = privateChat && workspaceOwner(deps.config, userId) &&
@@ -150,7 +154,9 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
   if (workCommand && (edited || isForwarded(message) || message.via_bot ||
-      message.is_from_offline || workspaceQuoted(message) || message.text !== cleanText(message.text!))) {
+      message.is_from_offline || workspaceQuoted(message) ||
+      (directCommand === WEB_SEARCH_COMMAND && message.entities?.some(entity => entity.type === "code")) ||
+      message.text !== cleanText(message.text!))) {
     return json(200, { ok: true });
   }
   const contextMessage = workCommand ? null : contextEntry(message, deps.config);
@@ -158,7 +164,7 @@ async function handleClaimedUpdate(
 
   // Recorded first, then decided from the history that was already there.
   const address = workCommand
-    ? { addressed: true, how: "command" as const, command: WORKSPACE_GITHUB_COMMAND, silence: null }
+    ? { addressed: true, how: "command" as const, command: directCommand, silence: null }
     : resolveWake(message, deps.config, remembered.preceding);
   if (!workCommand && owner && !edited && deps.config.batchWindowMs > 0 && isGroupChat(message)) {
     return handleBatched(deps, { update, message, chatId, threadId, scope, address, remembered, now });
