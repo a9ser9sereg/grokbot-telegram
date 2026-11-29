@@ -16,7 +16,7 @@ it("sends only the owner's explicit question to web search and delivers validate
     expect(JSON.stringify(call.body)).not.toContain("private quoted text");
     return Response.json({ status: "completed", output: [
       { type: "web_search_call", status: "completed" },
-      { type: "message", content: [{ type: "output_text", text: preview + " https://example.org/unverified", annotations: [
+      { type: "message", content: [{ type: "output_text", text: preview + " https://example.org/unverified example\u200b.org", annotations: [
         { type: "url_citation", url: "https://www.rfc-editor.org/rfc/rfc1", end_index: preview.length },
         { type: "url_citation", url: "https://user:pass@example.net/a" },
       ] }] },
@@ -28,7 +28,7 @@ it("sends only the owner's explicit question to web search and delivers validate
   const body = mock.calls.find(call => call.url.endsWith("/sendMessage"))?.body;
   expect(body).toMatchObject({ text: expect.stringContaining(preview + "\nhttps://www.rfc-editor.org/rfc/rfc1") });
   expect(JSON.stringify(body)).not.toContain("user:pass");
-  expect(JSON.stringify(body)).not.toContain("example.org/unverified");
+  expect(JSON.stringify(body)).not.toContain("example.org");
 });
 
 it.each([
@@ -38,6 +38,7 @@ it.each([
   groupUpdate({ text: request, entities: [{ type: "blockquote", offset: 0, length: request.length }] }),
   groupUpdate({ text: "Наоми, найди в интернете " + "x".repeat(510) + " sk-" + "x".repeat(24) }),
   groupUpdate({ text: "Наоми, найди в интернете " + env.GROK_WEBHOOK_SENDER_KEY }),
+  groupUpdate({ text: "Наоми, найди в интернете ? Это пример команды." }),
 ])("does not send search for invalid or unauthorized requests", async message => {
   const app = createTestApp({ env });
   await postUpdate(app.deps, app.tasks, message);
@@ -85,4 +86,20 @@ it("does not report an incomplete API response as a checked answer", async () =>
   await postUpdate(app.deps, app.tasks, groupUpdate({ text: request }));
   expect(mock.calls.find(call => call.url.endsWith("/sendMessage"))?.body)
     .toMatchObject({ text: expect.stringContaining("Поиск не завершился") });
+});
+
+it("only shows validated citation URLs when annotations include an untrusted title", async () => {
+  const mock = createFetchMock(call => call.url === responses
+    ? Response.json({ status: "completed", output: [
+      { type: "web_search_call", status: "completed" },
+      { type: "message", content: [{ type: "output_text", text: "Подтверждено.",
+        annotations: [{ type: "url_citation", url: "https://www.rfc-editor.org/rfc/rfc1",
+          title: "https://example.org/unverified" }] }] },
+    ] })
+    : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: mock.fetchImpl });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: request }));
+  const body = mock.calls.find(call => call.url.endsWith("/sendMessage"))?.body;
+  expect(body).toMatchObject({ text: expect.stringContaining("https://www.rfc-editor.org/rfc/rfc1") });
+  expect(JSON.stringify(body)).not.toContain("example.org");
 });

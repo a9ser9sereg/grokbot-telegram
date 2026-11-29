@@ -1,7 +1,7 @@
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
 import { journalLine } from "./journal.js";
-import { cleanLabel, cleanText } from "./text.js";
+import { cleanText } from "./text.js";
 import type { WakeEvent } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
@@ -26,7 +26,7 @@ type SearchResponse = {
     content?: Array<{
       type: string;
       text?: string;
-      annotations?: Array<{ type: string; url?: string; title?: string; end_index?: number }>;
+      annotations?: Array<{ type: string; url?: string; end_index?: number }>;
     }>;
   }>;
 };
@@ -52,14 +52,14 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
     return { reply: "Поиск доступен владельцу по отдельной текстовой просьбе.", request: "", summary: "" };
   }
   const query = workspaceAddress(text).body.replace(SEARCH, "").trim();
-  if (!query || query.length > 600 || /(?:^|\s)не\s+(?:ищи|проверяй)(?=\s|[.!?]|$)/iu.test(query)) {
+  if (!query || query.length > 600 || /^[.!?]/.test(query) || /(?:^|\s)не\s+(?:ищи|проверяй)(?=\s|[.!?]|$)/iu.test(query)) {
     return { reply: "Напиши, что именно найти или проверить в интернете.", request, summary: "Уточнила предмет поиска." };
   }
 
   const secrets = [config.openaiApiKey, config.vaultToken, config.workspaceGitHubToken, config.telegramBotToken,
     config.telegramWebhookSecret, config.replyTokenSecret, config.grokWebhookSenderKey, config.grokWebhookUrl,
     config.outboundApiKey ?? ""];
-  const hasSecret = secrets.some(secret => secret.length >= 8 && query.includes(secret)) ||
+  const hasSecret = secrets.some(secret => secret && query.includes(secret)) ||
     /\b(?:gh[pousr]_[\w-]{20,}|github_pat_[\w-]{20,}|sk-[\w-]{16,}|\d{6,}:[\w-]{24,}|Bearer\s+\S+)/i.test(query);
   if (hasSecret) {
     return { reply: "Убери ключи и токены из запроса для публичного поиска.", request, summary: "Попросила убрать ключи из поискового запроса." };
@@ -99,7 +99,8 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
     }
     const parts = output.filter(item => item.type === "message" && item.status !== "incomplete").flatMap(item => item.content ?? [])
       .filter(part => part.type === "output_text" && typeof part.text === "string");
-    const sources = new Map<string, string>();
+    const sources = new Map<string, number>();
+    const citationUrls: string[] = [];
     const linked = new Set<string>();
     let remaining = 1450;
     const answer = parts.map(part => {
@@ -111,11 +112,11 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
         if (citation.type !== "url_citation") continue;
         const url = sourceUrl(citation.url);
         if (!url || sources.has(url) || sources.size >= 3) continue;
-        sources.set(url, cleanLabel(citation.title, 100) ?? "");
+        sources.set(url, citationUrls.push(url) - 1);
         const end = citation.end_index;
         if (typeof end === "number" && Number.isInteger(end) && end > 0 && end <= text.length) {
           linked.add(url);
-          links.set(end, [...(links.get(end) ?? []), url]);
+          links.set(end, [...(links.get(end) ?? []), `\uE000${sources.get(url)}\uE001`]);
         }
       }
       let result = text;
@@ -123,17 +124,16 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
         result = result.slice(0, index) + "\n" + urls.join("\n") + "\n" + result.slice(index);
       }
       return result;
-    }).join("\n").trim().replace(/(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"’”»`]+/gi, candidate => {
-      const exact = sourceUrl(candidate);
-      if (exact && sources.has(exact)) return candidate;
-      const stem = candidate.replace(/[),.;!?]+$/, "");
-      const url = sourceUrl(stem);
-      return url && sources.has(url) ? candidate : "[ссылка не подтверждена]";
-    });
+    }).join("\n").trim();
     if (!answer || !sources.size) return unavailable("Поиск не вернул источники, по которым можно проверить ответ.");
-    const additional = [...sources].filter(([url]) => !linked.has(url))
-      .map(([url, title]) => title ? `${title}\n${url}` : url).join("\n\n");
-    return { reply: cleanText(additional ? `${answer}\n\nИсточники\n${additional}` : answer), request: journalLine(`Проверить в интернете: ${query}`, secrets),
+    // Telegram autolinks ordinary prose. Only reinsert URLs validated from
+    // citation annotations after cleaning model text and removing link syntax.
+    const prose = cleanText(answer)
+      .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>"’”»`]+|(?<![\p{L}\p{N}_])(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.)+[\p{L}]{2,63}(?:\/[^\s<>"’”»`]*)?/giu, "[ссылка в тексте]")
+      .replace(/\uE000([0-2])\uE001/g, (_, index: string) => citationUrls[Number(index)] ?? "");
+    const additional = citationUrls.filter(url => !linked.has(url)).join("\n");
+    return { reply: additional ? `${prose}\n\nИсточники\n${additional}` : prose,
+      request: journalLine(`Проверить в интернете: ${query}`, secrets),
       summary: `Проверила запрос по открытым источникам. Ссылок в ответе: ${sources.size}.` };
   } catch {
     deps.log({ event: "naomi_web_search_failed" });
