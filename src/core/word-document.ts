@@ -1,6 +1,7 @@
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
+import { takeQuoted, validDocumentXmlText, WORD_REQUEST } from "./document-request.js";
 import { cleanText } from "./text.js";
 import type { WakeEvent } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
@@ -9,7 +10,6 @@ import { workspaceChat, workspaceOwner } from "./workspace.js";
 export const WORD_DOCUMENT_COMMAND = "naomi:document:word";
 export const WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-const REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:word[ -](?:документ|файл)|(?:документ|файл)\s+(?:word|docx)|docx)(?=$|[\s,:.?!])/iu;
 const MAX_PARAGRAPHS = 20;
 
 type WordDraft = { title: string; paragraphs: string[] };
@@ -25,19 +25,7 @@ export function wordDocumentRequest(config: Config, text: string, privateChat: b
   const addressed = addressee
     ? addressee === `@${config.telegramBotUsername.toLowerCase()}` || addressee === "наоми" || addressee === "naomi"
     : privateChat;
-  return addressed && REQUEST.test(body);
-}
-
-function takeQuoted(input: string): { content: string; rest: string } | null {
-  const open = input[0];
-  if (open !== "«" && open !== '"') return null;
-  const close = open === "«" ? "»" : open;
-  let depth = 1;
-  for (let i = 1; i < input.length; i += 1) {
-    if (open !== close && input[i] === open) depth += 1;
-    if (input[i] === close && --depth === 0) return { content: input.slice(1, i), rest: input.slice(i + 1).trim() };
-  }
-  return null;
+  return addressed && WORD_REQUEST.test(body);
 }
 
 function parseWordBrief(brief: string): { draft: WordDraft } | { topic: string } | null {
@@ -70,6 +58,7 @@ function validDraft(value: unknown): value is WordDraft {
 }
 
 export async function buildWordDocument(draft: WordDraft): Promise<ArrayBuffer> {
+  if (![draft.title, ...draft.paragraphs].every(validDocumentXmlText)) throw new TypeError("Invalid XML character");
   const document = new Document({
     title: draft.title,
     creator: "Naomi",
@@ -132,7 +121,7 @@ export async function answerWordDocument(deps: AppDeps, wake: WakeEvent): Promis
   }
   const request = "Подготовить документ Word.";
   const ask = { reply: "Напиши «подготовь документ Word на тему «…»» или пришли заголовок и готовый текст в кавычках «…».", request, summary: "Попросила уточнить содержание." };
-  const rest = workspaceAddress(text).body.replace(REQUEST, "");
+  const rest = workspaceAddress(text).body.replace(WORD_REQUEST, "");
   // A punctuation-only example and a later sentence do not form a request.
   if (/^\s*[.!?]/u.test(rest)) return ask;
   const brief = rest.replace(/^\s*[:,]?\s*/u, "").trim();

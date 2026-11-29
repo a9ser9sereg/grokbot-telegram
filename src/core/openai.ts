@@ -9,6 +9,7 @@ import { handleFileDownload, handleSend, handleSendFile } from "./outbound.js";
 import type { WakeEvent, WakeFile } from "./types.js";
 import { answerWorkspace, WORKSPACE_GITHUB_COMMAND, workspaceHistoryText } from "./workspace.js";
 import { answerWebSearch, WEB_SEARCH_COMMAND } from "./web-search.js";
+import { answerExcelDocument, EXCEL_DOCUMENT_COMMAND, EXCEL_MIME } from "./excel-document.js";
 import { answerWordDocument, WORD_DOCUMENT_COMMAND, WORD_MIME } from "./word-document.js";
 
 const INSTRUCTIONS = [
@@ -44,6 +45,8 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   if (workspaceWake && !workspace) return failed(0, "workspace_rejected");
   const webSearch = wake.command === WEB_SEARCH_COMMAND ? await answerWebSearch(deps, wake) : null;
   const word = wake.command === WORD_DOCUMENT_COMMAND ? await answerWordDocument(deps, wake) : null;
+  const excel = wake.command === EXCEL_DOCUMENT_COMMAND ? answerExcelDocument(deps, wake) : null;
+  const document = word ?? excel;
   let text: string;
   let journal: Pick<JournalEntry, "request" | "summary"> | undefined;
   if (workspace) {
@@ -52,9 +55,9 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   } else if (webSearch) {
     text = webSearch.reply;
     if (logging) journal = { request: webSearch.request, summary: webSearch.summary };
-  } else if (word) {
-    text = word.reply;
-    if (logging) journal = { request: word.request, summary: word.summary };
+  } else if (document) {
+    text = document.reply;
+    if (logging) journal = { request: document.request, summary: document.summary };
   } else try {
     const attachments = await readAttachments(deps, wake);
     if (await wasReset(deps, wake)) return await finishReset(deps, wake);
@@ -148,7 +151,9 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   // Use the same reply-token validation, delivery claims and transcript writes as /send.
   // The request stays in-process. The OpenAI call never sees Telegram reply credentials.
   try {
-    const sent = word?.file ? await sendWordFile(deps, wake, word.file, text) : await handleSend(new Request(wake.reply.send_url, {
+    const sent = document?.file ? await sendGeneratedFile(deps, wake, document.file, text,
+      excel ? { filename: "naomi-workbook.xlsx", mime: EXCEL_MIME } : { filename: "naomi-document.docx", mime: WORD_MIME })
+      : await handleSend(new Request(wake.reply.send_url, {
       method: "POST",
       headers: { authorization: `Bearer ${wake.reply.token}`, "content-type": "application/json" },
       body: JSON.stringify({
@@ -175,19 +180,21 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   }
 }
 
-function sendWordFile(deps: AppDeps, wake: WakeEvent, file: ArrayBuffer, caption: string): Promise<Response> {
+function sendGeneratedFile(
+  deps: AppDeps, wake: WakeEvent, file: ArrayBuffer, caption: string, attachment: { filename: string; mime: string },
+): Promise<Response> {
   const target = new URL(wake.reply.send_url);
   target.pathname += "/file";
   target.search = new URLSearchParams({
     chat_id: wake.reply.chat_id,
     reply_to_message_id: String(wake.message.message_id),
-    filename: "naomi-document.docx",
+    filename: attachment.filename,
     caption,
     final: "true",
     ...(wake.reply.message_thread_id === null ? {} : { message_thread_id: String(wake.reply.message_thread_id) }),
   }).toString();
   return handleSendFile(new Request(target, {
-    method: "POST", headers: { authorization: `Bearer ${wake.reply.token}`, "content-type": WORD_MIME },
+    method: "POST", headers: { authorization: `Bearer ${wake.reply.token}`, "content-type": attachment.mime },
     body: file,
   }), deps);
 }

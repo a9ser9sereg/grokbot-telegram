@@ -6,9 +6,11 @@ import { isAllowlisted } from "./allowlist.js";
 import { secretsEqual } from "./crypto.js";
 import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
+import { documentRequestLabel } from "./document-request.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
 import { WEB_SEARCH_COMMAND, webSearchRequest } from "./web-search.js";
+import { EXCEL_DOCUMENT_COMMAND, excelDocumentRequest } from "./excel-document.js";
 import { WORD_DOCUMENT_COMMAND, wordDocumentRequest } from "./word-document.js";
 import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner, workspaceQuoted } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
@@ -123,9 +125,10 @@ async function handleClaimedUpdate(
   const ownText = message.text ?? "";
   const directCommand = webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
     : wordDocumentRequest(deps.config, ownText, privateChat) ? WORD_DOCUMENT_COMMAND
+    : excelDocumentRequest(deps.config, ownText, privateChat) ? EXCEL_DOCUMENT_COMMAND
     : workspaceCommand(deps.config, ownText, privateChat) ? WORKSPACE_GITHUB_COMMAND : null;
   const workCommand = directCommand !== null;
-  if ((!workCommand && reservedWorkspaceText(messageText(message))) ||
+  if ((!workCommand && (reservedWorkspaceText(messageText(message)) || documentRequestLabel(messageText(message)))) ||
       (isForwarded(message) && workspaceHistoryText(messageText(message)))) return json(200, { ok: true });
   const privateWorkspaceOwner = privateChat && workspaceOwner(deps.config, userId) &&
     workspaceChat(deps.config, message.chat.type, chatId, userId);
@@ -301,14 +304,19 @@ async function rememberContext(
 ): Promise<{ shortTerm: ContextMessage[]; preceding: TranscriptEntry[] | null }> {
   if (!contextMessage) return { shortTerm: [], preceding: null };
   const local = await deps.store.pushContext(scope, contextMessage, deps.config.contextLimit);
-  if (!deps.config.sharedTranscript || !deps.transcript) return { shortTerm: local, preceding: null };
+  if (!deps.config.sharedTranscript || !deps.transcript) {
+    return { shortTerm: local.filter(item => !workspaceHistoryText(item.text)), preceding: null };
+  }
   try {
     const recorded = await deps.transcript.push(
       scope,
       contextMessage,
       Math.min(deps.config.contextLimit, TRANSCRIPT_LIMIT),
     );
-    if (!deps.config.openaiModel) return { shortTerm: recorded.prior, preceding: recorded.preceding };
+    if (!deps.config.openaiModel) return {
+      shortTerm: recorded.prior.filter(item => !workspaceHistoryText(item.text)),
+      preceding: recorded.preceding.filter(item => !workspaceHistoryText(item.text)),
+    };
     const floor = await deps.store.contextFloor(chatId);
     const shortTerm = [...new Map([...local, ...recorded.prior].map(item => [item.message_id, item])).values()]
       .filter(item => !workspaceHistoryText(item.text) && (item.in_reply_to_message_id ?? item.message_id) > floor)
