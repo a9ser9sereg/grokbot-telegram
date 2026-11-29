@@ -1,4 +1,4 @@
-# grokbot-telegram
+# grokbot-telegram — проверка обычной просьбой
 
 Connect a Grok Bot assistant to Telegram. People message the bot in a direct chat, or in a group by mentioning it, sending a command, replying to it, or saying its name.
 
