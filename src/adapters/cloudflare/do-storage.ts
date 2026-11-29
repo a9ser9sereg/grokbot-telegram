@@ -19,7 +19,7 @@ import {
   type BurstJoin,
   type BurstState,
 } from "../../core/burst.js";
-import { freshContext, normalizeSendRecord, type SendRecord } from "../../core/store.js";
+import { freshContext, normalizeSendRecord, replaceStoredContextVoice, retainContextVoice, type SendRecord } from "../../core/store.js";
 import type { ContextMessage, TypingScope, TypingStart } from "../../core/types.js";
 
 export interface DoStorage {
@@ -41,6 +41,7 @@ interface DoOp {
   op?: string;
   updateId?: number;
   messageId?: number;
+  fileId?: string;
   now?: number;
   ttlMs?: number;
   bucketKey?: string;
@@ -48,6 +49,7 @@ interface DoOp {
   max?: number;
   scopeKey?: string;
   message?: ContextMessage;
+  text?: string;
   limit?: number;
   scope?: TypingScope | null;
   start?: TypingStart;
@@ -85,6 +87,8 @@ export async function handleDoFetch(
       return Response.json({ floor: (await storage.get<number>("context-floor")) ?? 0 });
     case "context":
       return Response.json(await context(storage, body));
+    case "context.voice":
+      return Response.json(await contextVoice(storage, body));
     case "typing.get":
       return Response.json(await typingGet(storage, body));
     case "typing.set":
@@ -271,9 +275,19 @@ async function context(storage: DoStorage, body: DoOp): Promise<{ prior: Context
     .filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor);
   const prior = body.message ? freshContext(previous, body.message, limit) : previous.slice(-limit);
   if (body.message) {
-    await storage.put(key, [...prior, body.message].slice(-limit));
+    await storage.put(key, [...prior, retainContextVoice(previous, body.message)].slice(-limit));
   }
   return { prior };
+}
+
+async function contextVoice(storage: DoStorage, body: DoOp): Promise<{ ok: true }> {
+  if (!body.scopeKey || typeof body.messageId !== "number" || !body.fileId || typeof body.text !== "string") return { ok: true };
+  const key = `ctx:${body.scopeKey}`;
+  const previous = (await storage.get<ContextMessage[]>(key)) ?? [];
+  const floor = (await storage.get<number>("context-floor")) ?? 0;
+  const next = replaceStoredContextVoice(previous, body.messageId, body.fileId, body.text, floor);
+  if (next) await storage.put(key, next);
+  return { ok: true };
 }
 
 /**

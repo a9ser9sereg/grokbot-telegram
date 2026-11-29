@@ -126,3 +126,39 @@ it("retains locally accepted messages after a delayed reset in memory and durabl
   expect(await memory.readContext(scope)).toEqual([newLine]);
   expect(await op(storage, { op: "context", scopeKey: scope })).toEqual({ prior: [newLine] });
 });
+
+it("updates speech without moving the row and keeps it across a caption edit", async () => {
+  const scope = scopeKey("-500", null);
+  const audio = {
+    ...ctx(10, 100),
+    files: [{ kind: "voice", file_id: "voice_test", size: 64, file_name: null,
+      mime_type: null, height: null, width: null, duration: 2 }],
+  } satisfies ContextMessage;
+  const memory = new MemoryStore();
+  const storage = memoryStorage();
+  const push = async (message: ContextMessage) => {
+    await memory.pushContext(scope, message, 3);
+    await op(storage, { op: "context", scopeKey: scope, message, limit: 3 });
+  };
+  const save = async (messageId: number, text: string) => {
+    await memory.replaceContextVoice(scope, messageId, "voice_test", text);
+    await op(storage, { op: "context.voice", scopeKey: scope, messageId, fileId: "voice_test", text });
+  };
+  const expectBoth = async (context: ContextMessage[]) => {
+    expect(await memory.readContext(scope)).toEqual(context);
+    expect(await op(storage, { op: "context", scopeKey: scope })).toEqual({ prior: context });
+  };
+  const recent = [ctx(11, 101), ctx(12, 102)];
+  await push(audio);
+  for (const row of recent) await push(row);
+  await save(10, "Расшифровка");
+  await expectBoth([{ ...audio, voice_text: "Расшифровка" }, ...recent]);
+
+  const edited = { ...audio, text: "Новая подпись" };
+  await push(edited);
+  await expectBoth([...recent, { ...edited, voice_text: "Расшифровка" }]);
+  const newest = [13, 14, 15].map(id => ctx(id, 103));
+  for (const row of newest) await push(row);
+  await save(10, "Запоздалая расшифровка");
+  await expectBoth(newest);
+});

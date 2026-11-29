@@ -109,6 +109,7 @@ export interface ContextMessage {
   message_thread_id: number | null;
   from: PublicUser | null;
   in_reply_to_message_id?: number;
+  voice_text?: string;
   /**
    * Inbound file refs kept in the transcript so a later wake can sign
    * download URLs. Never copied into short_term as-is (file_id stays internal).

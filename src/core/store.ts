@@ -30,6 +30,8 @@ export interface Store {
   ): Promise<{ allowed: boolean; count: number }>;
   /** Returns the previous buffer, capped at `limit`, not including `message`. */
   pushContext(scopeKey: string, message: ContextMessage, limit: number): Promise<ContextMessage[]>;
+  /** Enrich a retained message in place, without inserting an expired row. */
+  replaceContextVoice(scopeKey: string, messageId: number, fileId: string, text: string): Promise<void>;
   readContext(scopeKey: string): Promise<ContextMessage[]>;
   contextFloor(chatId: string): Promise<number>;
   /** The active wakes in one chat (and forum topic), or null when none. */
@@ -142,6 +144,29 @@ export function freshContext(previous: readonly ContextMessage[], message: Conte
   return fresh.slice(-limit);
 }
 
+/** Add speech to a retained row, keeping caption, chronology and provenance. */
+export function replaceStoredContextVoice(
+  rows: ContextMessage[], messageId: number, fileId: string, text: string, floor: number,
+): ContextMessage[] | undefined {
+  const at = rows.findIndex(row => row.message_id === messageId &&
+    (row.in_reply_to_message_id ?? row.message_id) > floor && row.files?.some(file => file.kind === "voice" && file.file_id === fileId));
+  if (at < 0 || rows[at]?.voice_text === text) return undefined;
+  const next = [...rows];
+  next[at] = { ...next[at]!, voice_text: text };
+  return next;
+}
+
+/** An edit to the caption must not erase the speech if the audio is unchanged. */
+export function retainContextVoice(rows: readonly ContextMessage[], message: ContextMessage): ContextMessage {
+  const old = rows.find(row => row.message_id === message.message_id);
+  if (!old?.voice_text) return message;
+  const voiceIds = (row: ContextMessage) => (row.files ?? []).filter(file => file.kind === "voice").map(file => file.file_id);
+  const oldIds = voiceIds(old);
+  const ids = voiceIds(message);
+  if (!oldIds.length || oldIds.length !== ids.length || !oldIds.every(id => ids.includes(id))) return message;
+  return { ...message, voice_text: old.voice_text };
+}
+
 /** Bound memory in long-lived single-process deployments. */
 const MAX_MEMORY_SCOPES = 1000;
 
@@ -210,13 +235,19 @@ export class MemoryStore implements Store {
     const prior = freshContext(previous, message, limit);
     // Re-insert so Map order is least recently used first, then evict.
     this.contexts.delete(key);
-    this.contexts.set(key, [...prior, message].slice(-limit));
+    this.contexts.set(key, [...prior, retainContextVoice(previous, message)].slice(-limit));
     while (this.contexts.size > MAX_MEMORY_SCOPES) {
       const oldest = this.contexts.keys().next().value;
       if (oldest === undefined) break;
       this.contexts.delete(oldest);
     }
     return prior;
+  }
+
+  async replaceContextVoice(key: string, messageId: number, fileId: string, text: string): Promise<void> {
+    const rows = this.contexts.get(key) ?? [];
+    const next = replaceStoredContextVoice(rows, messageId, fileId, text, this.floors.get(chatIdFromScope(key)) ?? 0);
+    if (next) this.contexts.set(key, next);
   }
 
   async readContext(key: string): Promise<ContextMessage[]> {

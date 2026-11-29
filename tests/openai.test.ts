@@ -317,3 +317,77 @@ it("keeps a new turn in fallback history if it arrived while /new waited on the 
   expect(body).toContain("новая тема 33");
   expect(body).not.toContain("Старая тема");
 });
+
+it("makes a voice-only reply the current turn and anchors it to Naomi's quoted answer", async () => {
+  const mock = createFetchMock(call => {
+    if (call.url.endsWith("/getFile")) {
+      return Response.json({ ok: true, result: { file_path: "voice/short.ogg" } });
+    }
+    if (call.url.includes("/file/bot")) return new Response(new Uint8Array([1, 2, 3, 4]));
+    if (call.url.endsWith("/audio/transcriptions")) return Response.json({ text: "Ты поэтому думаешь?" });
+    if (call.url.endsWith("/responses")) return modelReply("Да, 17 декабря раньше 24-го.");
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: naomiEnv({ TELEGRAM_BOT_ID: "999" }), fetchImpl: mock.fetchImpl });
+  const update = groupUpdate({
+    text: "", updateId: 5,
+    replyTo: {
+      message_id: 34, from: { id: 999, is_bot: true, first_name: "Наоми" },
+      text: "Маяк сдаём 17 декабря, а Север — 24-го.",
+    },
+  });
+  update.message!.voice = { file_id: "voice_AAA", file_size: 4 };
+  await postUpdate(app.deps, app.tasks, update);
+  const request = mock.calls.find(call => call.url.endsWith("/responses"))!.body as {
+    input: { content: { text: string }[] }[];
+  };
+  expect(JSON.parse(request.input[0]!.content[0]!.text)).toMatchObject({
+    current: [{
+      message_id: 35, text: "Ты поэтому думаешь?", from_voice: true, voice_unavailable: false,
+      reply_to: { message_id: 34, speaker: "Наоми", assistant: true, text: "Маяк сдаём 17 декабря, а Север — 24-го." },
+    }],
+  });
+  expect((await app.deps.store.readContext(scopeKey("-500", null))).find(row => row.message_id === 35)?.voice_text)
+    .toBe("Ты поэтому думаешь?");
+
+  const follow = groupUpdate({
+    text: "Наоми, я про предыдущий вопрос.", updateId: 6,
+    replyTo: { message_id: 35, text: "", from: { id: 42, first_name: "Алексей" } },
+  });
+  await postUpdate(app.deps, app.tasks, follow);
+  const next = mock.calls.filter(call => call.url.endsWith("/responses")).at(-1)?.body as typeof request;
+  const nextContext = JSON.parse(next.input[0]!.content[0]!.text);
+  expect(nextContext).toMatchObject({
+    current: [{ reply_to: { message_id: 35, text: "Ты поэтому думаешь?" } }],
+  });
+
+  const selected = groupUpdate({
+    text: "Наоми, поясни этот фрагмент.", updateId: 7,
+    replyTo: { message_id: 35, text: "Полная подпись", from: { id: 42, first_name: "Алексей" } },
+  });
+  selected.message!.quote = { text: "Выделенная цитата" };
+  await postUpdate(app.deps, app.tasks, selected);
+  const quoted = mock.calls.filter(call => call.url.endsWith("/responses")).at(-1)?.body as typeof request;
+  expect(JSON.parse(quoted.input[0]!.content[0]!.text)).toMatchObject({
+    current: [{ reply_to: { message_id: 35, text: "Выделенная цитата", voice_text: "Ты поэтому думаешь?" } }],
+  });
+});
+
+it("marks an inaccessible voice in its own turn rather than treating it as words", async () => {
+  const mock = createFetchMock(call => {
+    if (call.url.endsWith("/getFile")) return new Response(null, { status: 503 });
+    if (call.url.endsWith("/responses")) return modelReply("Расшифровка недоступна.");
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: naomiEnv(), fetchImpl: mock.fetchImpl });
+  const update = groupUpdate({ text: "Наоми, послушай." });
+  update.message!.voice = { file_id: "voice_AAA", file_size: 4 };
+  await postUpdate(app.deps, app.tasks, update);
+  const request = mock.calls.find(call => call.url.endsWith("/responses"))!.body as {
+    input: { content: { text: string }[] }[];
+  };
+  expect(JSON.parse(request.input[0]!.content[0]!.text)).toMatchObject({
+    current: [{ text: "Наоми, послушай.", from_voice: false, voice_unavailable: true }],
+  });
+  expect(mock.calls.some(call => call.url.endsWith("/audio/transcriptions"))).toBe(false);
+});

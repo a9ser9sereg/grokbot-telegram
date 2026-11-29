@@ -66,6 +66,11 @@ export function createDurableBackend(namespace: DoNamespace): { store: Store; ty
       });
       return Array.isArray(result.prior) ? (result.prior as ContextMessage[]) : [];
     },
+    async replaceContextVoice(scope, messageId, fileId, text) {
+      await call(namespace, chatObjectName(chatIdFromScope(scope)), {
+        op: "context.voice", scopeKey: scope, messageId, fileId, text,
+      });
+    },
     async readContext(scope) {
       const result = await call(namespace, chatObjectName(chatIdFromScope(scope)), {
         op: "context",
