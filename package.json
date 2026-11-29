@@ -23,7 +23,8 @@
     "cf:deploy": "wrangler deploy"
   },
   "dependencies": {
-    "@vercel/functions": "^3.4.3"
+    "@vercel/functions": "^3.4.3",
+    "docx": "9.16.2"
   },
   "devDependencies": {
     "@eslint/js": "^9.36.0",

@@ -13,6 +13,7 @@ export interface Config {
   openaiModel: string;
   openaiApiKey: string;
   openaiWebSearch: boolean;
+  openaiWordDocument: boolean;
   vaultRepo: string;
   vaultToken: string;
   workspaceGitHubOwner: string;
@@ -287,6 +288,7 @@ export function loadConfig(env: EnvSource): Config {
     openaiModel,
     openaiApiKey: readString(env, "OPENAI_API_KEY"),
     openaiWebSearch: readBool(env, "OPENAI_WEB_SEARCH"),
+    openaiWordDocument: readBool(env, "OPENAI_WORD_DOCUMENT"),
     vaultRepo: readString(env, "VAULT_GITHUB_REPO"),
     vaultToken: readString(env, "VAULT_GITHUB_TOKEN"),
     workspaceGitHubOwner: readString(env, "WORKSPACE_GITHUB_OWNER").toLowerCase(),
