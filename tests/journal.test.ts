@@ -47,6 +47,21 @@ it("appends once to the Moscow diary, preserving parallel changes and the exact 
   expect(current.match(/\*\*Наоми:\*\*/g)).toHaveLength(1);
 });
 
+it.each([["repository", 1], ["read", 2], ["write", 3]] as const)("rejects a GitHub redirect during %s", async (stage, count) => {
+  const redirect = Response.redirect("https://example.net/redirected", 307);
+  const mock = createFetchMock(call => {
+    expect(call.redirect).toBe("manual");
+    if (call.url === url) return stage === "repository" ? redirect : Response.json(repo);
+    if (call.method === "GET") return stage === "read" ? redirect : githubFile("Previous entry", "sha");
+    return redirect;
+  });
+  const { deps } = createTestApp({ env: testEnv(vault), fetchImpl: mock.fetchImpl });
+  expect(await writeJournal(deps, entry)).toBe("rejected");
+  const expected = [["GET", url], ["GET", `${path}?ref=main`], ["PUT", path]];
+  expect(mock.calls.map(call => [call.method, call.url]))
+    .toEqual(expected.slice(0, count));
+});
+
 it("does not send diary content to a public repository", async () => {
   const mock = createFetchMock(() => Response.json({ ...repo, private: false }));
   const { deps } = createTestApp({ env: testEnv(vault), fetchImpl: mock.fetchImpl });

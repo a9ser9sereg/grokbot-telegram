@@ -77,7 +77,8 @@ export async function writeJournal(deps: AppDeps, entry: JournalEntry): Promise<
   };
   const fetchImpl = deps.fetchImpl;
   const request = (url: string, init?: RequestInit) => fetchImpl(url, {
-    headers, redirect: "error", signal: AbortSignal.timeout(8_000), ...init,
+    // Workers only support manual or follow. Reject redirects through the status checks below.
+    headers, redirect: "manual", signal: AbortSignal.timeout(8_000), ...init,
   });
   const marker = `<!-- naomi-wake:${entry.wakeId} -->`;
   const block = `\n\n## ${time}\n\n**Алексей:** ${entry.request}\n\n**Наоми:** ${entry.summary}\n\n${marker}\n`;
