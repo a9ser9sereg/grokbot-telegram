@@ -4,15 +4,23 @@ export type WorkspaceCommand = WorkspaceTarget & (
 );
 
 const ADDRESS = /^(@[a-z0-9_]+|наоми|naomi)(?:[ \t]*[,:!—][ \t]*|[ \t]+)/iu;
-const POLITE = /^(?:пожалуйста[ ,]+|можешь[ ,]+|могла бы[ ,]+|можно[ ,]+)+/iu;
+const POLITE = /^(?:пожалуйста[ ,]+|можешь[ ,]+|могла бы[ ,]+)+/iu;
 const READ = /(?<![\p{L}\p{N}_])(?:прочитай|прочитать|прочти|открой|открыть|покажи|показать|посмотри|посмотреть|глянь)(?![\p{L}\p{N}_])/giu;
 const EDIT = /(?<![\p{L}\p{N}_])(?:замени|заменить|поменяй|поменять|поправь|поправить|исправь|исправить|измени|изменить|обнови|обновить)(?![\p{L}\p{N}_])/giu;
 const REPO_NAME = /репозитори(?:и|я|й|е|ем)\s+(?:на\s+github\s+)?(?:`([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)`|«([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)»|"([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)"|([a-z\d_.-]+(?:\/[a-z\d_.-]+)?)(?![a-z\d_./-]))/giu;
 const QUOTED = /«([^»\n]*)»|"([^"\n]*)"|`([^`\n]*)`/gu;
 const GITHUB_URL = /https:\/\/github\.com\/[^\s<>"»`]+/gi;
-const FILE = /(?<![\p{L}\p{N}_./-])(?:readme(?![\p{L}\p{N}_./-])|[\p{L}\p{N}_./-]+\.[a-z\d]{1,12})(?![\p{L}\p{N}_/-])/giu;
-const TARGET_WORDS = new Set(["в", "из", "на", "файл", "файле", "файла", "документ", "документе", "документа", "github", "пожалуйста"]);
+const FILE = /(?<![\p{L}\p{N}_./-])(?:readme|[\p{L}\p{N}_./-]+\.[a-z\d]+)(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}_./-])/giu;
+const TARGET_WORDS = new Set([
+  "в", "из", "на", "по", "файл", "файле", "файла", "документ", "документе", "документа", "ссылке",
+  "github", "пожалуйста", "мне", "текст", "тексте", "фрагмент", "фразу", "строку", "строчку", "заголовок",
+  "содержимое", "начало", "первые", "строки", "что", "там",
+]);
 const mask = (value: string) => " ".repeat(value.length);
+
+function onlyTargetWords(text: string): boolean {
+  return (text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).every(word => TARGET_WORDS.has(word));
+}
 
 function quotedValue(match: RegExpMatchArray): string {
   return match[1] ?? match[2] ?? match[3] ?? "";
@@ -28,10 +36,10 @@ function targetFromUrl(raw: string): WorkspaceTarget | null {
   // an explicit default branch or a commit SHA, and verify it against the API.
   if (/%2f|%5c|\\|(?:\/|^)(?:\.|%2e){1,2}(?=\/|$)/i.test(raw)) return null;
   try {
-    const url = new URL(raw.replace(/[.,;!?]+$/u, ""));
-    if (url.origin !== "https://github.com" || url.username || url.password || url.search || url.hash) return null;
+    const url = new URL(raw);
+    if (url.origin !== "https://github.com" || url.username || url.password || /[?#]/.test(raw)) return null;
     const [, owner, repo, type, ref, ...rest] = url.pathname.split("/");
-    if (!owner || !repo || type !== "blob" || !ref || !/^(?:main|master|[a-f0-9]{40})$/i.test(ref) || !rest.length) return null;
+    if (!owner || !repo || type !== "blob" || !ref || !/^[a-z\d_.-]+$/i.test(ref) || !rest.length) return null;
     return { owner, repo, ref, path: rest.map(decodeURIComponent).join("/") };
   } catch {
     return null;
@@ -45,7 +53,7 @@ function naturalTarget(scope: string): WorkspaceTarget | null {
     const link = targetFromUrl(urls[0]![0]);
     if (!link) return null;
     const other = scope.replace(GITHUB_URL, "");
-    return [...other.matchAll(REPO_NAME)].length === 0 && [...other.matchAll(FILE)].length === 0 ? link : null;
+    return onlyTargetWords(other) ? link : null;
   }
 
   const repos = [...scope.matchAll(REPO_NAME)];
@@ -57,14 +65,19 @@ function naturalTarget(scope: string): WorkspaceTarget | null {
 
   const fileScope = scope.replace(repoMatch[0], " ");
   const quoted = [...fileScope.matchAll(QUOTED)];
-  const candidates = quoted.map(quotedValue).filter(value => /^readme$|\.[a-z\d]{1,12}$/iu.test(value));
-  candidates.push(...[...fileScope.replace(QUOTED, " ").matchAll(FILE)].map(match => match[0]));
-  if (candidates.length !== 1) return null;
-  const path = candidates[0]!;
-  return { repo: second ?? first, ...(second ? { owner: first } : {}), path, readme: /^readme$/i.test(path) };
+  const candidates = quoted.filter(value => /^readme$|\.[a-z\d]+$/iu.test(quotedValue(value)));
+  const bare = [...fileScope.replace(QUOTED, mask).matchAll(FILE)];
+  if (candidates.length + bare.length !== 1) return null;
+  const candidate = candidates[0] ?? bare[0]!;
+  const path = candidates.length ? quotedValue(candidate) : candidate[0];
+  const outsidePath = fileScope.slice(0, candidate.index) + " " + fileScope.slice(candidate.index + candidate[0].length);
+  if (!onlyTargetWords(outsidePath)) return null;
+  return { repo: second ?? first, ...(second ? { owner: first } : {}), path, readme: candidates.length === 0 && /^readme$/i.test(path) };
 }
 
-export function naturalWorkspaceRequest(text: string): { command: WorkspaceCommand | null } | null {
+type NaturalRequest = { command: WorkspaceCommand | null; action: { start: number; end: number } };
+
+export function naturalWorkspaceRequest(text: string): NaturalRequest | null {
   const { body } = workspaceAddress(text);
   const phrase = body.replace(POLITE, "");
   const unquoted = phrase.replace(QUOTED, mask).replace(GITHUB_URL, mask);
@@ -79,15 +92,18 @@ export function naturalWorkspaceRequest(text: string): { command: WorkspaceComma
     if (!/^(?:в|на|из)(?:\s|$)/iu.test(before)) return null;
     const scaffold = phrase.slice(0, first.index).replace(GITHUB_URL, " ").replace(REPO_NAME, " ")
       .replace(QUOTED, " ").replace(FILE, " ");
-    if ((scaffold.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).some(word => !TARGET_WORDS.has(word))) return null;
+    if (!onlyTargetWords(scaffold)) return null;
   }
+  const action = { start: text.length - phrase.length + first.index, end: text.length - phrase.length + first.index + first[0].length };
+  const unclear = { command: null, action };
   if (actions.length !== 1 || /(?:^|\s)(?:не|если|когда|сначала|после|или|либо)(?=\s|$)/iu.test(unquoted) ||
-      /[\r\n]/u.test(phrase) || text.length > 2600) return { command: null };
+      /[\r\n]/u.test(phrase) || text.length > 2600) return unclear;
 
   const op = [...first[0].matchAll(EDIT)].length ? "edit" : "read";
+  const targetPhrase = phrase.slice(0, first.index) + mask(first[0]) + phrase.slice(first.index + first[0].length);
   if (op === "read") {
-    const target = naturalTarget(phrase);
-    return { command: target && { ...target, op } };
+    const target = naturalTarget(targetPhrase);
+    return { command: target && { ...target, op }, action };
   }
 
   const fragments = [...phrase.matchAll(QUOTED)];
@@ -95,7 +111,7 @@ export function naturalWorkspaceRequest(text: string): { command: WorkspaceComma
   const old = fragments.at(-2);
   if (!old || !replacement || old.index < first.index ||
       !/^\s+на\s+$/iu.test(phrase.slice(old.index + old[0].length, replacement.index)) ||
-      !/^\s*[.!?]?\s*$/u.test(phrase.slice(replacement.index + replacement[0].length))) return { command: null };
-  const target = naturalTarget(phrase.slice(0, old.index));
-  return { command: target && { ...target, op, old: quotedValue(old), replacement: quotedValue(replacement) } };
+      !/^\s*[.!?]?\s*$/u.test(phrase.slice(replacement.index + replacement[0].length))) return unclear;
+  const target = naturalTarget(targetPhrase.slice(0, old.index));
+  return { command: target && { ...target, op, old: quotedValue(old), replacement: quotedValue(replacement) }, action };
 }

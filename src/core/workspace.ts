@@ -18,18 +18,19 @@ const USAGE = "Используй /github read репозиторий путь �
 
 export function reservedWorkspaceText(text: string): boolean {
   const clean = cleanText(text);
-  return COMMAND.test(clean) || naturalWorkspaceRequest(clean) !== null;
+  return COMMAND.test(clean) || Boolean(workspaceAddress(clean).addressee && naturalWorkspaceRequest(clean));
 }
 
 export function workspaceHistoryText(text: string): boolean {
   const message = text.startsWith("[forwarded] ") ? text.slice("[forwarded] ".length) : text;
-  return reservedWorkspaceText(message) || message.startsWith(WORKSPACE_READ_HEADER + "\n");
+  return reservedWorkspaceText(message) || naturalWorkspaceRequest(cleanText(message))?.command != null ||
+    message.startsWith(WORKSPACE_READ_HEADER + "\n");
 }
 
 export function workspaceReplyLabel(parent: TelegramMessage): string | null {
   const text = parent.text ?? parent.caption ?? "";
   if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
-  if (reservedWorkspaceText(text)) return "Запрос к GitHub";
+  if (workspaceHistoryText(text) || (parent.chat?.type === "private" && naturalWorkspaceRequest(text))) return "Запрос к GitHub";
   return null;
 }
 
@@ -55,6 +56,17 @@ export function workspaceCommand(config: Config, text: string, privateChat: bool
   return addressed && naturalWorkspaceRequest(text) !== null;
 }
 
+export function workspaceQuoted(message: TelegramMessage): boolean {
+  const text = message.text ?? "";
+  const slash = COMMAND.exec(text);
+  const action = slash ? { start: 0, end: slash[0].length } : naturalWorkspaceRequest(text)?.action;
+  return (message.entities ?? []).some(entity => {
+    if (entity.type === "blockquote" || entity.type === "expandable_blockquote" || entity.type === "pre") return true;
+    return entity.type === "code" && action &&
+      entity.offset < action.end && entity.offset + entity.length > action.start;
+  });
+}
+
 export function workspaceOwner(config: Config, userId: string | null | undefined): boolean {
   return Boolean(userId && config.wakeOnAnyFrom.size === 1 && config.wakeOnAnyFrom.has(userId));
 }
@@ -68,7 +80,7 @@ type Exchange = { reply: string; request: string; summary: string };
 type File = { sha: string; text: string; bom: boolean };
 
 function validPath(path: string): boolean {
-  return path.length <= 320 && cleanText(path) === path && !/[\n\t\\%?#]/.test(path) &&
+  return path.length <= 320 && cleanText(path) === path && !/[\n\\%?#]/.test(path) &&
     path.split("/").every(segment => segment && segment !== "." && segment !== "..");
 }
 

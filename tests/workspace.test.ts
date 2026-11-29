@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { naturalWorkspaceRequest } from "../src/core/workspace-language.js";
 import { scopeKey } from "../src/core/store.js";
 import { createFetchMock, createTestApp, defaultResponse, dmUpdate, groupUpdate, postUpdate, testEnv } from "./helpers.js";
 
@@ -23,7 +24,7 @@ function file(content: string): Response {
 it.each([
   `/github@testbot read english ${path}`,
   `Наоми, прочитай «${path}» в репозитории english.`,
-  `@testbot, пожалуйста, открой https://github.com/example/english/blob/main/${encodeURIComponent(path)}.`,
+  `@testbot, пожалуйста, открой https://github.com/example/english/blob/main/${encodeURIComponent(path)}`,
   "Naomi, покажи README репозитория english",
 ])("reads a UTF-8 document without exposing it to the model or history: %s", async request => {
   const mock = createFetchMock(call => {
@@ -93,6 +94,13 @@ it.each([
   dmUpdate(`Прочитай «${path}» и README.md в репозитории english.`),
   dmUpdate(`Замени в «${path}» репозитория english или fork «${old}» на «${replacement}».`),
   dmUpdate(`Замени «${old}» в репозитории english.`),
+  dmUpdate(`Замени в «${path}» репозитория english, если: согласуем «${old}» на «${replacement}».`),
+  dmUpdate(`Замени в «${path}» репозитория english, но только в ветке feature «${old}» на «${replacement}».`),
+  dmUpdate(`Замени в docs/my notes.md репозитория english «${old}» на «${replacement}».`),
+  groupUpdate({ text: `Наоми, в «${path}» репозитория english замени «${old}» на «${replacement}».`,
+    entities: [{ type: "blockquote", offset: 0, length: 60 }] }),
+  groupUpdate({ text: `Наоми, замени в «${path}» репозитория english «${old}» на «${replacement}».`,
+    entities: [{ type: "code", offset: 7, length: 6 }] }),
   groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, userId: 43 }),
   groupUpdate({ text: `/github@testbot edit english ${path}\n${old}\n${replacement}`, edited: true }),
   groupUpdate({ text: `/github@testbot read english ${path}`, chatId: -501 }),
@@ -172,4 +180,50 @@ it("lets the owner reset the private workspace even with a group-only general al
   const app = createTestApp({ env: testEnv({ ...auth, ALLOWLIST_USER_IDS: "", ALLOWLIST_CHAT_IDS: "-500" }) });
   await postUpdate(app.deps, app.tasks, dmUpdate("/new"));
   expect(await app.deps.store.contextFloor("42")).toBe(11);
+});
+
+it("keeps an unaddressed discussion about a repository on the normal chat route", async () => {
+  const mock = createFetchMock(call => {
+    if (call.url.endsWith("/responses")) {
+      return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Давай уточним структуру." }] }] });
+    }
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: testEnv({ ...auth, BATCH_WINDOW_SECONDS: "0" }), fetchImpl: mock.fetchImpl });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Покажи структуру документа в репозитории english." }));
+  expect(mock.calls.some(call => call.url.endsWith("/responses"))).toBe(true);
+  expect(mock.calls.some(call => call.url.startsWith(repo))).toBe(false);
+});
+
+it("keeps a forwarded workspace preview out of the owner's following model request", async () => {
+  const app = createTestApp({ env: testEnv(auth) });
+  await postUpdate(app.deps, app.tasks, dmUpdate("GitHub · чтение файла\nprivate-preview", 1, {
+    forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Naomi" },
+  }));
+  expect(app.calls).toHaveLength(0);
+});
+
+it.each([
+  ["Наоми, прочитай `README` репозитория english.", { path: "README", readme: false }],
+  ["Наоми, прочитай Guide.md.abcdefghijklm репозитория english.", { path: "Guide.md.abcdefghijklm" }],
+  ["Наоми, открой https://github.com/example/english/blob/develop/Guide.md!", { path: "Guide.md!", ref: "develop" }],
+])("keeps an explicit file and ref intact: %s", (request, target) => {
+  expect(naturalWorkspaceRequest(request)?.command).toMatchObject(target);
+});
+
+it("does not reintroduce private natural edit text through a Telegram quote", async () => {
+  const mock = createFetchMock(call => {
+    if (call.url.endsWith("/responses")) {
+      return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "Вижу запрос." }] }] });
+    }
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: testEnv({ ...auth, ALLOWLIST_USER_IDS: "42" }), fetchImpl: mock.fetchImpl });
+  await postUpdate(app.deps, app.tasks, dmUpdate("Что дальше?", 1, {
+    reply_to_message: dmUpdate("Замени в Guide.md репозитория english «private-old» на «private-new».", 2).message,
+    quote: { text: "private-new" },
+  }));
+  const request = mock.calls.find(call => call.url.endsWith("/responses"));
+  expect(JSON.stringify(request?.body)).toContain("Запрос к GitHub");
+  expect(JSON.stringify(request?.body)).not.toContain("private-new");
 });
