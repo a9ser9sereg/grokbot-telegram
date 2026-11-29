@@ -219,7 +219,7 @@ it("does not send if reset landed during the final delivery claim", async () => 
   expect(mock.calls.filter(call => call.url.endsWith("/sendMessage"))).toHaveLength(0);
 });
 
-it("does not restore an answer if the shared reset landed while recording it", async () => {
+it.each([true, false])("does not restore an answer across a concurrent reset (shared reset=%s)", async sharedReset => {
   const transcript = new MemoryTranscript();
   const scope = scopeKey("-500", null);
   const mock = createFetchMock(call => call.url.endsWith("/responses") ? modelReply("Старый ответ.") : defaultResponse(call, 1));
@@ -228,7 +228,7 @@ it("does not restore an answer if the shared reset landed while recording it", a
   app.deps.store.pushContext = async (key, item, limit) => {
     if (item.from?.is_bot) {
       await app.deps.store.resetChat("-500", 32);
-      await transcript.reset(scope, 32);
+      if (sharedReset) await transcript.reset(scope, 32);
     }
     return push(key, item, limit);
   };
@@ -236,5 +236,5 @@ it("does not restore an answer if the shared reset landed while recording it", a
   const recorded = await transcript.push(scope, {
     message_id: 94, text: "Начнём заново.", date: NOW / 1000, message_thread_id: null, from: null,
   }, 20);
-  expect(recorded.prior).toEqual([]);
+  expect(recorded.prior.filter(item => item.from?.is_bot)).toEqual([]);
 });

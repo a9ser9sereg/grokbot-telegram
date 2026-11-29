@@ -286,7 +286,7 @@ async function rememberContext(
       .filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor)
       .sort((left, right) => left.message_id - right.message_id)
       .slice(-deps.config.contextLimit);
-    return { shortTerm, preceding: recorded.preceding.filter(item => item.message_id > floor) };
+    return { shortTerm, preceding: recorded.preceding.filter(item => (item.in_reply_to_message_id ?? item.message_id) > floor) };
   } catch (err) {
     deps.log({
       event: "transcript_failed",
@@ -433,6 +433,7 @@ async function handleReset(
     try {
       applied = (await deps.transcript.reset(scope, message.message_id)).applied;
     } catch (err) {
+      applied = false;
       deps.log({ event: "transcript_failed", chat_id: chatId, error: err instanceof Error ? err.name : "error" });
     }
   }

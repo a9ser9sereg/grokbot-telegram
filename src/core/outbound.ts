@@ -454,7 +454,10 @@ async function recordTranscript(
       deps.log({ event: "local_transcript_failed", chat_id: chatId });
     }
     try {
-      if (shared) await shared.push(scope, entry, TRANSCRIPT_LIMIT);
+      if (shared && (!deps.config.openaiModel || replyTo === null ||
+          replyTo > await deps.store.contextFloor(chatId))) {
+        await shared.push(scope, entry, TRANSCRIPT_LIMIT);
+      }
     } catch (err) {
       deps.log({
         event: "transcript_failed",
