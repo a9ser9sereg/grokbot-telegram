@@ -1,4 +1,4 @@
-import { unzipSync } from "fflate";
+import { Inflate } from "fflate";
 import { SaxesParser, type SaxesTagNS } from "saxes";
 import { excelCellIntent, isExcelWorkbook } from "./document-request.js";
 import type { Config } from "./config.js";
@@ -119,33 +119,71 @@ function relation(root: Xml, type: string, id?: string): Xml | undefined {
   return matches[0];
 }
 
+type ZipEntry = { offset: number; size: number; compressed: number; compression: number; flags: number; name: string };
+
+function inflatePart(data: Uint8Array, expected: number): Uint8Array {
+  const out = new Uint8Array(expected);
+  let written = 0;
+  const stream = new Inflate(chunk => {
+    if (written + chunk.length > expected) return invalid();
+    out.set(chunk, written);
+    written += chunk.length;
+  });
+  // Feed a bounded amount of input before checking actual decompressed output.
+  for (let offset = 0; offset < data.length; offset += 1024) {
+    const next = Math.min(data.length, offset + 1024);
+    stream.push(data.subarray(offset, next), next === data.length);
+  }
+  return written === expected ? out : invalid();
+}
+
 function openArchive(bytes: Uint8Array): (path: string, root: string, ns: string[]) => Xml {
   if (bytes.length < 22 || bytes.length > EXCEL_CELL_FILE_LIMIT) return invalid();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u16 = (offset: number) => view.getUint16(offset, true);
+  const u32 = (offset: number) => view.getUint32(offset, true);
+  const earliestEnd = Math.max(0, bytes.length - 65_557);
   let end = bytes.length - 22;
-  while (end >= Math.max(0, bytes.length - 65_557)) {
-    if (view.getUint32(end, true) === 0x06054b50 && view.getUint16(end + 20, true) === bytes.length - end - 22) break;
-    end -= 1;
+  while (end >= earliestEnd && !(u32(end) === 0x06054b50 && u16(end + 20) === bytes.length - end - 22)) end -= 1;
+  if (end < earliestEnd) return invalid();
+  const count = u16(end + 10);
+  const directory = u32(end + 16);
+  const limit = directory + u32(end + 12);
+  if (count < 1 || count > 2048 || u32(end + 4) !== 0 || u16(end + 8) !== count ||
+      (end >= 20 && u32(end - 20) === 0x07064b50) || limit > end) return invalid();
+
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const entries = new Map<string, ZipEntry>();
+  let cursor = directory;
+  for (let i = 0; i < count; i += 1) {
+    if (cursor + 46 > limit || u32(cursor) !== 0x02014b50 || u16(cursor + 34) !== 0) return invalid();
+    const nameStart = cursor + 46;
+    const nameEnd = nameStart + u16(cursor + 28);
+    const next = nameEnd + u16(cursor + 30) + u16(cursor + 32);
+    if (nameEnd === nameStart || next > limit) return invalid();
+    const name = decoder.decode(bytes.subarray(nameStart, nameEnd));
+    if (entries.has(name)) return invalid();
+    entries.set(name, { name, offset: u32(cursor + 42), size: u32(cursor + 24), compressed: u32(cursor + 20),
+      compression: u16(cursor + 10), flags: u16(cursor + 8) });
+    cursor = next;
   }
-  const count = end >= 0 ? view.getUint16(end + 10, true) : 0;
-  if (end < Math.max(0, bytes.length - 65_557) || count < 1 || count > 2048 ||
-      view.getUint32(end + 4, true) !== 0 || view.getUint16(end + 8, true) !== count ||
-      (end >= 20 && view.getUint32(end - 20, true) === 0x07064b50) ||
-      view.getUint32(end + 12, true) + view.getUint32(end + 16, true) > end) return invalid();
-  // Pass only the validated end record to fflate's backwards scan, excluding any ZIP comment.
-  const archive = bytes.subarray(0, end + 22);
+  if (cursor !== limit) return invalid();
+
   let remaining = 8 * 1024 * 1024;
   return (path, root, namespaces) => {
-    let size: number | undefined;
-    const parts = unzipSync(archive, { filter: entry => {
-      if (entry.name !== path) return false;
-      if (size !== undefined || entry.originalSize > MAX_XML_BYTES || entry.originalSize > remaining ||
-          entry.size > archive.length || (entry.compression === 0 && entry.size !== entry.originalSize)) return invalid();
-      size = entry.originalSize;
-      return true;
-    } });
-    const part = Object.hasOwn(parts, path) ? parts[path] : undefined;
-    if (!part?.length || part.length !== size) return invalid();
+    const entry = entries.get(path);
+    if (!entry || entry.size <= 0 || entry.size > MAX_XML_BYTES || entry.size > remaining ||
+        entry.compressed <= 0 || (entry.flags & 0x2041) !== 0) return invalid();
+    const local = entry.offset;
+    if (local + 30 > directory || u32(local) !== 0x04034b50 ||
+        u16(local + 6) !== entry.flags || u16(local + 8) !== entry.compression) return invalid();
+    const nameEnd = local + 30 + u16(local + 26);
+    const dataStart = nameEnd + u16(local + 28);
+    const dataEnd = dataStart + entry.compressed;
+    if (dataEnd > directory || decoder.decode(bytes.subarray(local + 30, nameEnd)) !== entry.name) return invalid();
+    const data = bytes.subarray(dataStart, dataEnd);
+    const part = entry.compression === 8 ? inflatePart(data, entry.size)
+      : entry.compression === 0 && data.length === entry.size ? data : invalid();
     remaining -= part.length;
     return parseXml(part, root, namespaces);
   };

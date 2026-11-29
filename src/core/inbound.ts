@@ -1,4 +1,4 @@
-import { messageText, replyToBot, senderUser, topicThreadId } from "./address.js";
+import { isReplyToBot, messageText, replyToBot, senderUser, topicThreadId } from "./address.js";
 import { trimMessage, type Burst, type BurstItem } from "./burst.js";
 import { isForwarded } from "./forward.js";
 import { isResetRequest, RESET_REACTION } from "./reset.js";
@@ -95,9 +95,8 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
-  const replyBot = replyToBot(incoming, deps.config);
   const cellsCommand = excelCellsCommand(deps.config, messageText(incoming), incoming.chat.type === "private",
-    replyBot?.username?.toLowerCase() === deps.config.telegramBotUsername.toLowerCase());
+    isReplyToBot(incoming, deps.config));
   const message = sanitizeWorkspaceReply(incoming, cellsCommand);
   const chatId = String(message.chat.id);
   const sender = senderUser(message);
@@ -339,7 +338,7 @@ async function rememberContext(
       error: err instanceof Error ? err.name : "error",
     });
     // No shared snapshot, so focus cannot silence anyone.
-    return { shortTerm: local, preceding: null };
+    return { shortTerm: local.filter(item => !workspaceHistoryText(item.text)), preceding: null };
   }
 }
 

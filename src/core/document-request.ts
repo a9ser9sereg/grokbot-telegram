@@ -20,7 +20,9 @@ export function isExcelWorkbook(name: string | null | undefined, mime: string | 
 export const WORD_REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:word[ -](?:документ|файл)|(?:документ|файл)\s+(?:word|docx)|docx)(?=$|[\s,:.?!])/iu;
 export const EXCEL_REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:excel[ -](?:таблицу|файл)|(?:таблицу|файл)\s+(?:excel|xlsx)|xlsx)(?=$|[\s,:.?!])/iu;
 export function documentRequestLabel(text: string): string | null {
-  const { body } = workspaceAddress(text);
+  const { body, addressee } = workspaceAddress(text);
+  if ((!addressee || ["наоми", "naomi", "@naomichatgpt_bot"].includes(addressee)) &&
+      excelCellIntent(text) !== null) return "Запрос значений ячеек Excel";
   if (EXCEL_REQUEST.test(body)) return "Запрос на таблицу Excel";
   if (WORD_REQUEST.test(body)) return "Запрос на документ Word";
   return null;

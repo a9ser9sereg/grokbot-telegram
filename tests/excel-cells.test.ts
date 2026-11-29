@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { handleRequest } from "../src/core/handler.js";
 import { buildExcelDocument } from "../src/core/excel-document.js";
 import { readExcelCells } from "../src/core/excel-cells.js";
+import { MemoryTranscript } from "../src/core/transcript.js";
 import { scopeKey } from "../src/core/store.js";
 import { createFetchMock, createTestApp, defaultResponse, groupUpdate, postUpdate, settle, testEnv, webhookRequest, NOW } from "./helpers.js";
 
@@ -175,4 +176,45 @@ it("bounds rendered text including escaped characters so replies stay in one lab
   const cells = readExcelCells(bytes, { addresses: Array.from("ABCDEFGHIJ", col => col + "2") })?.cells;
   expect(cells).toHaveLength(10);
   expect(cells?.every(cell => cell.value === "текст слишком длинный для ответа")).toBe(true);
+});
+
+it("filters captioned exact reads already stored by a sibling bot before loading recent attachments", async () => {
+  const transcript = new MemoryTranscript();
+  await transcript.push(scopeKey("-500", null), {
+    message_id: 12, message_thread_id: null, date: NOW / 1000,
+    text: request, from: { id: "42", username: "ada", first_name: "Ada", last_name: null, is_bot: false },
+    files: [{ kind: "document", file_id: "xlsx_peer", file_name: "private.xlsx", size: 100, mime_type: null,
+      width: null, height: null, duration: null }],
+  }, 20);
+  const fetch = createFetchMock(call => call.url === responses ? Response.json({ output: [
+    { type: "message", content: [{ type: "output_text", text: JSON.stringify({
+      reply: "Ответ.", request: "Вопрос.", summary: "Ответила." }),
+    }] },
+  ] }) : defaultResponse(call, 1));
+  const app = createTestApp({ env: { ...env, SHARED_TRANSCRIPT: "true" }, transcript, fetchImpl: fetch.fetchImpl });
+  app.deps.enqueueJournal = async () => undefined;
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: "Наоми, новый вопрос." }));
+  expect(fetch.calls.some(call => call.url.endsWith("/getFile"))).toBe(false);
+  const model = JSON.stringify(fetch.calls.find(call => call.url === responses)?.body);
+  expect(model).toContain("новый вопрос");
+  expect(model).not.toContain("B3");
+  expect(model).not.toContain("private.xlsx");
+});
+
+it("rejects compressed XML whose real output exceeds the size declared in the ZIP directory", () => {
+  const xml = `<sst xmlns="${s}"><si><t>007</t></si></sst>`;
+  const bytes = thirdPartyWorkbook(xml + " ".repeat(100_000));
+  const view = new DataView(bytes.buffer);
+  const directory = view.getUint32(bytes.length - 6, true);
+  for (let cursor = directory; view.getUint32(cursor, true) === 0x02014b50;) {
+    const nameLength = view.getUint16(cursor + 28, true);
+    const name = new TextDecoder().decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength));
+    if (name === "files/strings.xml") {
+      expect(view.getUint16(cursor + 10, true)).toBe(8);
+      view.setUint32(cursor + 24, strToU8(xml).length, true);
+      break;
+    }
+    cursor += 46 + nameLength + view.getUint16(cursor + 30, true) + view.getUint16(cursor + 32, true);
+  }
+  expect(readExcelCells(bytes, { addresses: ["A1"] })).toBeNull();
 });

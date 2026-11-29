@@ -461,7 +461,8 @@ async function readAttachments(deps: AppDeps, wake: WakeEvent): Promise<Attachme
   const candidates: WakeFile[] = [
     ...(wake.batch?.messages ?? [wake.message]).flatMap(message => message.files),
     ...(wake.message.reply_to?.files ?? []),
-    ...(wake.recent_media?.messages ?? []).flatMap(message => message.files.filter(file => file.kind !== "voice")),
+    ...(wake.recent_media?.messages ?? []).filter(message => !workspaceHistoryText(message.text))
+      .flatMap(message => message.files.filter(file => file.kind !== "voice")),
   ];
   const attachments: Attachments = { inputs: [], voice: new Map() };
   const seen = new Set<string>();

@@ -38,7 +38,6 @@ export function workspaceReplyLabel(parent: TelegramMessage): string | null {
   const text = parent.text ?? parent.caption ?? "";
   if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
   if (parent.from?.is_bot && text.startsWith(EXCEL_CELLS_HEADER + "\n")) return EXCEL_CELLS_HEADER;
-  if (privateExcelCellSource(parent)) return "Запрос значений ячеек Excel";
   const document = documentRequestLabel(text);
   if (document) return document;
   if (workspaceHistoryText(text) || (parent.chat?.type === "private" && naturalWorkspaceRequest(text))) return "Запрос к GitHub";
