@@ -69,7 +69,8 @@ export function workspaceQuoted(message: TelegramMessage): boolean {
     if (slash || !natural?.command) return false;
     const target = natural.command;
     const formatted = text.slice(entity.offset, entity.offset + entity.length);
-    return formatted !== target.path && formatted !== target.repo &&
+    if (formatted === target.path) return Boolean(target.readme);
+    return formatted !== target.repo &&
       (target.op !== "edit" || (formatted !== target.old && formatted !== target.replacement));
   });
 }
