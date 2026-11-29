@@ -16,7 +16,7 @@ it("sends only the owner's explicit question to web search and delivers validate
     expect(JSON.stringify(call.body)).not.toContain("private quoted text");
     return Response.json({ status: "completed", output: [
       { type: "web_search_call", status: "completed" },
-      { type: "message", content: [{ type: "output_text", text: preview + " https://example.org/unverified example\u200b.org", annotations: [
+      { type: "message", content: [{ type: "output_text", text: preview + " https://example.org/unverified example\u200b.org 127.0.0.1 ➡️.ws", annotations: [
         { type: "url_citation", url: "https://www.rfc-editor.org/rfc/rfc1", end_index: preview.length },
         { type: "url_citation", url: "https://user:pass@example.net/a" },
       ] }] },
@@ -29,6 +29,8 @@ it("sends only the owner's explicit question to web search and delivers validate
   expect(body).toMatchObject({ text: expect.stringContaining(preview + "\nhttps://www.rfc-editor.org/rfc/rfc1") });
   expect(JSON.stringify(body)).not.toContain("user:pass");
   expect(JSON.stringify(body)).not.toContain("example.org");
+  expect(JSON.stringify(body)).not.toContain("127.0.0.1");
+  expect(JSON.stringify(body)).not.toContain("➡️.ws");
 });
 
 it.each([

@@ -130,6 +130,8 @@ export async function answerWebSearch(deps: AppDeps, wake: WakeEvent) {
     // citation annotations after cleaning model text and removing link syntax.
     const prose = cleanText(answer)
       .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>"’”»`]+|(?<![\p{L}\p{N}_])(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.)+[\p{L}]{2,63}(?:\/[^\s<>"’”»`]*)?/giu, "[ссылка в тексте]")
+      .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "[адрес в тексте]")
+      .replace(/(?<=\S)\.(?=\p{L})/gu, "·")
       .replace(/\uE000([0-2])\uE001/g, (_, index: string) => citationUrls[Number(index)] ?? "");
     const additional = citationUrls.filter(url => !linked.has(url)).join("\n");
     return { reply: additional ? `${prose}\n\nИсточники\n${additional}` : prose,
