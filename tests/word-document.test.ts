@@ -59,8 +59,19 @@ it.each([
   groupUpdate({ text: request, entities: [{ type: "blockquote", offset: 0, length: request.length }] }),
   groupUpdate({ text: request, chatId: -501 }),
   groupUpdate({ text: "Наоми, создай Word-документ? Это пример." }),
+  groupUpdate({ text: "Наоми, сделай Word-документ с планом встречи, но не создавай и не отправляй файл." }),
+  groupUpdate({ text: "Наоми, сделай Word-документ с планом встречи только после моего подтверждения." }),
 ])("does not prepare a file for invalid or unauthorized requests", async message => {
   const app = createTestApp({ env });
   await postUpdate(app.deps, app.tasks, message);
   expect(app.calls.some(call => call.url === responses || call.url.endsWith("/sendDocument"))).toBe(false);
+});
+
+it("packages an exact body in straight quotes without sending it to the model", async () => {
+  const fetch = createFetchMock(call => call.url.endsWith("/sendDocument")
+    ? Response.json({ ok: true, result: { message_id: 192 } }) : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: 'Наоми, сделай Word-документ с текстом "Неизменная фраза".' }));
+  expect(fetch.calls.some(call => call.url === responses)).toBe(false);
+  expect(fetch.calls.some(call => call.url.endsWith("/sendDocument"))).toBe(true);
 });

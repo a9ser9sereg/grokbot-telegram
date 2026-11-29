@@ -10,7 +10,8 @@ export const WORD_DOCUMENT_COMMAND = "naomi:document:word";
 export const WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 const REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:word[ -](?:документ|файл)|(?:документ|файл)\s+(?:word|docx)|docx)(?=$|[\s,:.?!])/iu;
-const LITERAL = /^(?:с\s+)?заголовком\s+«([^»\n]+)»\s+и\s+текстом\s+«([^»]+)»[.!]?$/iu;
+const LITERAL = /^(?:(?:с\s+)?заголовком\s+(?:«(?<titleRussian>[^»\n]+)»|"(?<titlePlain>[^"\n]+)")\s+и\s+)?(?:с\s+)?текстом\s+(?:«(?<bodyRussian>[^»]+)»|"(?<bodyPlain>[^"]+)")[.!]?$/iu;
+const DEFER = /(?:^|[\s,;])(?:если|только\s+после|после\s+(?:(?:моего|нашего)\s+)?(?:подтверждения|согласования)|когда\s+(?:я|мы)\s+(?:подтвержу|подтвердим|согласуем)|не\s+(?:делай|создавай|отправляй|готовь|собирай|оформляй))(?=\s|[,.:!?]|$)/iu;
 const MAX_PARAGRAPHS = 20;
 
 type WordDraft = { title: string; paragraphs: string[] };
@@ -67,7 +68,7 @@ async function draftWithModel(deps: AppDeps, brief: string): Promise<unknown> {
     body: JSON.stringify({
       model: deps.config.openaiModel,
       instructions: "Подготовь содержимое Word-документа по просьбе пользователя. Верни заголовок и короткие абзацы обычным текстом. " +
-        "Пиши только нужное для документа. Не добавляй выдуманные факты и источники. Если нужно уточнение, верни пустой список абзацев.",
+        "Пиши только нужное для документа. Не добавляй выдуманные факты и источники. Если просьба условная, просит подождать, запрещает создание или отправку либо требует уточнения, верни пустой список абзацев.",
       input: brief,
       text: { format: { type: "json_schema", name: "word_document", strict: true, schema: {
         type: "object", additionalProperties: false, required: ["title", "paragraphs"],
@@ -106,12 +107,17 @@ export async function answerWordDocument(deps: AppDeps, wake: WakeEvent): Promis
   // A punctuation-only example and a later sentence do not form a request.
   if (/^\s*[.!?]/u.test(rest)) return ask;
   const brief = rest.replace(/^\s*[:,]?\s*/u, "").trim();
-  if (!brief || brief.length > 2400 || /^(?:не\s+(?:делай|создавай|отправляй)|если|когда|после|только\s+после|…)(?=\s|[,.:!?]|$)/iu.test(brief)) return ask;
-  const literal = LITERAL.exec(brief);
-  if (!literal && /(?:^|\s)текстом\s+«/iu.test(brief)) return ask;
+  if (!brief || brief.length > 2400 || brief.startsWith("…")) return ask;
+  const unquoted = brief.replace(/«[^»]*»|"[^"]*"/gu, " ");
+  if (DEFER.test(unquoted)) {
+    return { reply: "Жду прямой просьбы создать и отправить документ.", request, summary: "Дождалась уточнения перед созданием." };
+  }
+  const literal = LITERAL.exec(brief)?.groups;
+  if (!literal && /(?:^|\s)текстом\s+[«"]/iu.test(brief)) return ask;
   try {
     const draft = literal
-      ? { title: literal[1]!, paragraphs: literal[2]!.split(/\n+/u).filter(line => line.trim()) }
+      ? { title: literal.titleRussian ?? literal.titlePlain ?? "Документ",
+        paragraphs: (literal.bodyRussian ?? literal.bodyPlain ?? "").split(/\n+/u).filter(line => line.trim()) }
       : await draftWithModel(deps, brief);
     if (!validDraft(draft)) return ask;
     const safeDraft = { title: cleanText(draft.title, 120), paragraphs: draft.paragraphs.map(line => cleanText(line, 2000)) };
