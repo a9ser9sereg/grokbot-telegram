@@ -40,7 +40,7 @@ it("lets the Telegram owner read a UTF-8 document in the group without sending i
 
 it("commits an exact replacement on a separate branch and reads the returned commit back", async () => {
   let branch: string | undefined;
-  const longReplacement = "字".repeat(2450);
+  const longReplacement = "<".repeat(2450);
   const expected = updated.replace(replacement, longReplacement);
   const mock = createFetchMock(call => {
     if (call.url === repo) return Response.json({ full_name: "example/english", default_branch: "main" });

@@ -18,7 +18,7 @@ import type {
 } from "./types.js";
 import { SCHEMA_VERSION } from "./types.js";
 import { encodeWakeBody } from "./grok.js";
-import { workspaceReplyLabel } from "./workspace.js";
+import { WORKSPACE_GITHUB_COMMAND, workspaceReplyLabel } from "./workspace.js";
 
 function replyText(parent: TelegramMessage, quote?: string): string {
   return workspaceReplyLabel(parent) ?? (typeof quote === "string" ? quote : messageText(parent));
@@ -320,6 +320,10 @@ export async function buildWakeEvent(options: {
     untrusted_content_notice: UNTRUSTED_CONTENT_NOTICE,
     short_term: [],
   };
+  // The direct workspace command has no history or quote. Keep its exact text
+  // for the Workers queue, which does not apply Grok's escaped-body budget.
+  if (config.openaiModel && options.command === WORKSPACE_GITHUB_COMMAND) return event;
+
   // The smaller envelope is the Grok webhook's limit. Naomi's queue can
   // afford a separate history budget so a batch cannot consume it all.
   fitWakeBody(event, WAKE_BODY_BYTES_LIMIT);
