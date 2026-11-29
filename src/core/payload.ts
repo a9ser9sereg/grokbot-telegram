@@ -386,8 +386,12 @@ async function buildBatch(
       forward_origin: forwardOrigin(item),
       reply_to_message_id: item.reply_to_message?.message_id ?? null,
       ...(includeQuotes && item.reply_to_message && item.message_id !== primaryId
-        ? { quoted_text: cleanText(typeof item.quote?.text === "string" ? item.quote.text : messageText(item.reply_to_message),
-            CONTEXT_TEXT_LIMIT) }
+        ? {
+          quoted_text: cleanText(typeof item.quote?.text === "string" ? item.quote.text : messageText(item.reply_to_message),
+            CONTEXT_TEXT_LIMIT),
+          quoted_voice_file_id: storedFiles(item.reply_to_message, Number.MAX_SAFE_INTEGER)
+            .find(file => file.kind === "voice")?.file_id,
+        }
         : {}),
       ...(storedMediaGroupId(item) ? { media_group_id: storedMediaGroupId(item) } : {}),
     });

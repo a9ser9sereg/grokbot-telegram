@@ -33,10 +33,13 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   let text: string;
   let journal: Pick<JournalEntry, "request" | "summary"> | undefined;
   try {
-    const [attachments, history] = await Promise.all([readAttachments(deps, wake), freshHistory(deps, wake)]);
+    const attachments = await readAttachments(deps, wake);
     if (await wasReset(deps, wake)) return await finishReset(deps, wake);
-    const current = currentTurns(wake, history, attachments.voice);
     await rememberVoiceTurns(deps, wake, attachments.voice);
+    const { history: retainedHistory, floor } = await freshHistory(deps, wake);
+    if (oldestMessageId(wake) <= floor) return await finishReset(deps, wake);
+    const history = withoutSupersededVoice(wake, retainedHistory);
+    const current = currentTurns(wake, history, attachments.voice);
     // Call through a local binding: workerd rejects fetch() invoked as a method of another object.
     const fetchImpl = deps.fetchImpl;
     const response = await fetchImpl("https://api.openai.com/v1/responses", {
@@ -171,7 +174,7 @@ async function retryJournalFallback(deps: AppDeps, entry: JournalEntry): Promise
 
 async function wasReset(deps: AppDeps, wake: WakeEvent): Promise<boolean> {
   const floor = await deps.store.contextFloor(wake.reply.chat_id);
-  return wake.message.message_id <= floor;
+  return oldestMessageId(wake) <= floor;
 }
 
 async function finishReset(deps: AppDeps, wake: WakeEvent): Promise<ForwardResult> {
@@ -205,23 +208,30 @@ function parseExchange(text: string): { reply: string; request: string; summary:
   }
 }
 
-async function freshHistory(deps: AppDeps, wake: WakeEvent): Promise<WakeEvent["short_term"]> {
+function oldestMessageId(wake: WakeEvent): number {
+  return Math.min(wake.message.message_id, ...(wake.batch?.messages ?? []).map(item => item.message_id));
+}
+
+async function freshHistory(
+  deps: AppDeps, wake: WakeEvent,
+): Promise<{ history: WakeEvent["short_term"]; floor: number }> {
   const scope = scopeKey(wake.reply.chat_id, wake.reply.message_thread_id);
   const local = await deps.store.readContext(scope).catch(() => {
     deps.log({ event: "local_context_read_failed" });
     return [];
   });
   const floor = await deps.store.contextFloor(wake.reply.chat_id);
-  const first = Math.min(...(wake.batch?.messages ?? [wake.message]).map(item => item.message_id));
+  const first = oldestMessageId(wake);
   const cutoff = (wake.message.date ?? Math.floor(deps.now() / 1000)) - CONTEXT_MAX_AGE_SECONDS;
   const prior = [...wake.short_term, ...local].filter(item =>
     (item.in_reply_to_message_id ?? item.message_id) > floor &&
     (item.date === null || item.date >= cutoff) &&
     (item.message_id < first || (item.from?.is_bot === true &&
       item.in_reply_to_message_id !== undefined && item.in_reply_to_message_id < first)));
-  return [...new Map(prior.map(item => [item.message_id, item])).values()]
+  const history = [...new Map(prior.map(item => [item.message_id, item])).values()]
     .sort((left, right) => left.message_id - right.message_id)
     .slice(-deps.config.contextLimit);
+  return { history, floor };
 }
 
 function fileDescriptions(items: WakeFile[]) {
@@ -232,6 +242,29 @@ function voiceText(files: WakeFile[], recordings: Attachments["voice"]): string 
   return files.map(file => file.kind === "voice" && file.download_url ? recordings.get(file.download_url) : null)
     .filter(Boolean)
     .join("\n");
+}
+
+function voiceFileId(url: string | null): string | null {
+  return url ? new URL(url).searchParams.get("id") : null;
+}
+
+/** A reply can refer to the same Telegram row after its media has been replaced. */
+function withoutSupersededVoice(wake: WakeEvent, history: WakeEvent["short_term"]): WakeEvent["short_term"] {
+  const quotedFiles = new Map<number, string | null>();
+  const reply = wake.message.reply_to;
+  const primaryVoice = reply?.files.find(file => file.kind === "voice");
+  if (reply && primaryVoice) quotedFiles.set(reply.message_id, voiceFileId(primaryVoice.download_url));
+  for (const turn of wake.batch?.messages ?? []) {
+    if (turn.reply_to_message_id !== null && turn.quoted_voice_file_id) {
+      quotedFiles.set(turn.reply_to_message_id, turn.quoted_voice_file_id);
+    }
+  }
+  return history.map(item => {
+    if (!item.voice_text || !quotedFiles.has(item.message_id)) return item;
+    const currentFile = quotedFiles.get(item.message_id);
+    if (item.files?.some(file => file.kind === "voice" && file.file_id === currentFile)) return item;
+    return { ...item, voice_text: undefined };
+  });
 }
 
 function currentTurns(wake: WakeEvent, history: WakeEvent["short_term"], recordings: Attachments["voice"]) {
@@ -273,7 +306,7 @@ async function rememberVoiceTurns(deps: AppDeps, wake: WakeEvent, recordings: At
     const spoken = recordings.get(url);
     if (!spoken) continue;
     try {
-      const fileId = new URL(url).searchParams.get("id");
+      const fileId = voiceFileId(url);
       if (fileId) await deps.store.replaceContextVoice(scope, turn.message_id, fileId, cleanText(spoken, CONTEXT_TEXT_LIMIT));
     } catch {
       deps.log({ event: "local_voice_context_failed" });

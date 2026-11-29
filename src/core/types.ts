@@ -143,6 +143,8 @@ export interface BatchMessage {
   forward_origin: ForwardOrigin | null;
   reply_to_message_id: number | null;
   quoted_text?: string;
+  /** Internal Naomi queue metadata for matching a retained transcription. */
+  quoted_voice_file_id?: string;
   media_group_id?: string | null;
 }
 

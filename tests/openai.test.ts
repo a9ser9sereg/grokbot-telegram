@@ -391,3 +391,60 @@ it("marks an inaccessible voice in its own turn rather than treating it as words
   });
   expect(mock.calls.some(call => call.url.endsWith("/audio/transcriptions"))).toBe(false);
 });
+
+it("does not reuse the history of replaced quoted audio if downloading the new file fails", async () => {
+  const mock = createFetchMock(call => {
+    if (call.url.endsWith("/getFile")) return new Response(null, { status: 503 });
+    if (call.url.endsWith("/responses")) return modelReply("Расшифровка недоступна.");
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: naomiEnv(), fetchImpl: mock.fetchImpl });
+  const scope = scopeKey("-500", null);
+  await app.deps.store.pushContext(scope, {
+    message_id: 31, text: "[voice]", voice_text: "Расшифровка прежнего файла", date: NOW / 1000,
+    message_thread_id: null, from: null,
+    files: [{ kind: "voice", file_id: "voice_old", size: 4, file_name: null,
+      mime_type: null, height: null, width: null, duration: 2 }],
+  }, 20);
+  await postUpdate(app.deps, app.tasks, groupUpdate({
+    text: "Наоми, ответь на голосовое.", updateId: 3,
+    replyTo: { message_id: 31, voice: { file_id: "voice_new", file_size: 4 } },
+  }));
+  const request = mock.calls.find(call => call.url.endsWith("/responses"))!.body as {
+    input: { content: { text: string }[] }[];
+  };
+  const payload = request.input[0]!.content[0]!.text;
+  expect(payload).not.toMatch(/Расшифровка прежнего файла|voice_(old|new)/);
+  expect(JSON.parse(payload)).toMatchObject({ current: [{ reply_to: { message_id: 31, text: "[voice]" } }] });
+});
+
+it.each([34, 36])("takes a fresh reset floor after saving speech (floor %s)", async floor => {
+  const mock = createFetchMock(call => {
+    if (call.url.endsWith("/getFile")) return Response.json({ ok: true, result: { file_path: "voice/short.ogg" } });
+    if (call.url.includes("/file/bot")) return new Response(new Uint8Array([1, 2, 3, 4]));
+    if (call.url.endsWith("/audio/transcriptions")) return Response.json({ text: "А сейчас?" });
+    if (call.url.endsWith("/responses")) return modelReply("Ответ.");
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env: naomiEnv(), fetchImpl: mock.fetchImpl });
+  const scope = scopeKey("-500", null);
+  await app.deps.store.pushContext(scope, {
+    message_id: 31, text: "Тема до сброса", date: NOW / 1000, message_thread_id: null, from: null,
+  }, 20);
+  const replace = app.deps.store.replaceContextVoice.bind(app.deps.store);
+  app.deps.store.replaceContextVoice = async (...args) => {
+    await app.deps.store.resetChat("-500", floor);
+    return replace(...args);
+  };
+  const update = groupUpdate({ text: "Наоми, послушай.", updateId: 5 });
+  update.message!.voice = { file_id: "voice_AAA", file_size: 4 };
+  await postUpdate(app.deps, app.tasks, update);
+  const request = mock.calls.filter(call => call.url.endsWith("/responses"));
+  if (floor > 35) {
+    expect(request).toHaveLength(0);
+  } else {
+    expect(request).toHaveLength(1);
+    expect(JSON.stringify(request[0]?.body)).toContain("А сейчас?");
+    expect(JSON.stringify(request[0]?.body)).not.toContain("Тема до сброса");
+  }
+});
