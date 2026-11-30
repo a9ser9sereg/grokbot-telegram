@@ -12,6 +12,7 @@ import type { WakeEvent, WakeFile } from "./types.js";
 import { answerWorkspace, WORKSPACE_GITHUB_COMMAND, workspaceHistoryText } from "./workspace.js";
 import { answerWebSearch, WEB_SEARCH_COMMAND } from "./web-search.js";
 import { answerExcelDocument, EXCEL_DOCUMENT_COMMAND, EXCEL_MIME } from "./excel-document.js";
+import { answerPowerPointDocument, freshPowerPointRequest, POWERPOINT_DOCUMENT_COMMAND, POWERPOINT_MIME } from "./powerpoint-document.js";
 import { answerWordDocument, WORD_DOCUMENT_COMMAND, WORD_MIME } from "./word-document.js";
 
 const INSTRUCTIONS = [
@@ -48,7 +49,16 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   const webSearch = wake.command === WEB_SEARCH_COMMAND ? await answerWebSearch(deps, wake) : null;
   const word = wake.command === WORD_DOCUMENT_COMMAND ? await answerWordDocument(deps, wake) : null;
   const excel = wake.command === EXCEL_DOCUMENT_COMMAND ? answerExcelDocument(deps, wake) : null;
-  const document = word ?? excel;
+  const powerpointWake = wake.command === POWERPOINT_DOCUMENT_COMMAND;
+  const powerpointExpired = () => {
+    const now = deps.now();
+    return !freshPowerPointRequest(config, wake.message.date, now) || !(Date.parse(wake.reply.expires_at) > now);
+  };
+  if (powerpointWake && powerpointExpired()) {
+    return { ok: true, status: 200, reason: "powerpoint_expired", ambiguous: false };
+  }
+  const powerpoint = powerpointWake ? await answerPowerPointDocument(deps, wake) : null;
+  const document = word ?? excel ?? powerpoint;
   const cellQuery = excelCellsRequest(config, wake);
   if (wake.command === EXCEL_CELLS_COMMAND && !cellQuery) return failed(0, "excel_cells_rejected");
   let text: string;
@@ -155,6 +165,9 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   }
   if (!text) return failed(0, "openai_empty_answer");
   if (await wasReset(deps, wake)) return await finishReset(deps, wake);
+  if (powerpointWake && powerpointExpired()) {
+    return { ok: true, status: 200, reason: "powerpoint_expired", ambiguous: false };
+  }
 
   const entry = journal?.request && journal.summary
     ? { ...journal, wakeId: wake.reply.wake_id, answeredAt: deps.now() }
@@ -175,8 +188,11 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   // Use the same reply-token validation, delivery claims and transcript writes as /send.
   // The request stays in-process. The OpenAI call never sees Telegram reply credentials.
   try {
+    const attachment = powerpoint ? { filename: "naomi-presentation.pptx", mime: POWERPOINT_MIME }
+      : excel ? { filename: "naomi-workbook.xlsx", mime: EXCEL_MIME }
+      : { filename: "naomi-document.docx", mime: WORD_MIME };
     const sent = document?.file ? await sendGeneratedFile(deps, wake, document.file, text,
-      excel ? { filename: "naomi-workbook.xlsx", mime: EXCEL_MIME } : { filename: "naomi-document.docx", mime: WORD_MIME })
+      attachment)
       : await handleSend(new Request(wake.reply.send_url, {
       method: "POST",
       headers: { authorization: `Bearer ${wake.reply.token}`, "content-type": "application/json" },
