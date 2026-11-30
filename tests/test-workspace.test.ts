@@ -17,9 +17,9 @@ it("runs a separate suite once, sends its report to the originating topic and qu
     ? Response.json({ ok: true, result: { message_id: 230 } }) : defaultResponse(call, 1));
   const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
   app.deps.runTestWorkspace = vi.fn(run);
+  let receiptAtEnqueue: Awaited<ReturnType<typeof app.deps.store.readSend>>;
   const entry = vi.fn(async (record: JournalEntry) => {
-    expect(await app.deps.store.readSend(`${record.wakeId}:final`, app.deps.now()))
-      .toMatchObject({ state: "sent", message_ids: [230] });
+    receiptAtEnqueue = await app.deps.store.readSend(`${record.wakeId}:final`, app.deps.now());
   });
   app.deps.enqueueJournal = entry;
   const update = groupUpdate({ text, threadId: 13 });
@@ -38,6 +38,7 @@ it("runs a separate suite once, sends its report to the originating topic and qu
   expect(report.match(/^PASS /gm)).toHaveLength(3);
   expect(report).toContain("excel-smoke-v1");
   expect(entry).toHaveBeenCalledTimes(1);
+  expect(receiptAtEnqueue).toMatchObject({ state: "sent", message_ids: [230] });
   expect(report).toContain(entry.mock.calls[0]![0].summary);
 });
 
