@@ -45,7 +45,7 @@ export type SendMessageResult =
 export type CallResult = { ok: true } | { ok: false; description: string; status: number };
 
 export interface TelegramClient {
-  sendMessage(input: SendMessageInput): Promise<SendMessageResult>;
+  sendMessage(input: SendMessageInput, active?: () => boolean): Promise<SendMessageResult>;
   /** sendDocument or sendPhoto, one multipart upload. Same retry and ambiguity rules as sendMessage. */
   sendFile(input: SendFileInput): Promise<SendMessageResult>;
   /** getFile: where Telegram holds a file. Bots can fetch files up to 20 MB. */
@@ -138,9 +138,10 @@ export function createTelegramClient(options: {
    * Only a 429 is retried: Telegram did not post the message. Anything that may
    * have posted it is not.
    */
-  async function deliver(method: string, body: unknown, timeoutMs?: number): Promise<SendMessageResult> {
+  async function deliver(method: string, body: unknown, timeoutMs?: number, active?: () => boolean): Promise<SendMessageResult> {
     let attempt = 0;
     while (true) {
+      if (active && !active()) return { ok: false, description: "send_expired", status: 409 };
       const result = await call(method, body, timeoutMs);
       if ("error" in result) {
         return result.ambiguous
@@ -171,7 +172,7 @@ export function createTelegramClient(options: {
   }
 
   return {
-    async sendMessage(input) {
+    async sendMessage(input, active) {
       const payload: Record<string, unknown> = {
         chat_id: input.chat_id,
         text: input.text,
@@ -185,7 +186,7 @@ export function createTelegramClient(options: {
           allow_sending_without_reply: true,
         };
       }
-      return deliver("sendMessage", payload);
+      return deliver("sendMessage", payload, undefined, active);
     },
     async sendFile(input) {
       const form = new FormData();

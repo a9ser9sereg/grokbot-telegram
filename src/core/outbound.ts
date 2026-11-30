@@ -75,7 +75,7 @@ export async function handleSend(request: Request, deps: AppDeps, options?: { tr
         } = { chat_id: chatId, text: part, disable_notification: silent };
         if (typeof threadId === "number") input.message_thread_id = threadId;
         if (index === 0 && typeof replyTo === "number") input.reply_to_message_id = replyTo;
-        return deps.telegram.sendMessage(input);
+        return deps.telegram.sendMessage(input, options?.active);
       },
     })),
   });

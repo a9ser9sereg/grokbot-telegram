@@ -53,6 +53,8 @@ type DocumentBody = {
     tabProperties?: { tabId?: string };
     childTabs?: object[];
     documentTab?: {
+      suggestedDocumentStyleChanges?: Record<string, unknown>;
+      suggestedNamedStylesChanges?: Record<string, unknown>;
       body?: { content?: StructuralElement[] };
       headers?: Record<string, unknown>;
       footers?: Record<string, unknown>;
@@ -152,7 +154,9 @@ async function metadata(fetchImpl: typeof fetch, headers: RequestInit["headers"]
 function tabText(tab: NonNullable<DocumentBody["tabs"]>[number]): string {
   const content = tab.documentTab;
   const elements = content?.body?.content;
-  if (!content || !elements?.length || [content.headers, content.footers, content.footnotes].some(items => Object.keys(items ?? {}).length)) {
+  if (!content || !elements?.length || [
+    content.headers, content.footers, content.footnotes, content.suggestedDocumentStyleChanges, content.suggestedNamedStylesChanges,
+  ].some(items => Object.keys(items ?? {}).length)) {
     throw new Error("unsupported_document");
   }
   let result = "";
@@ -179,7 +183,7 @@ async function document(fetchImpl: typeof fetch, headers: RequestInit["headers"]
   const query = new URLSearchParams({
     includeTabsContent: "true",
     suggestionsViewMode: editable ? "SUGGESTIONS_INLINE" : "PREVIEW_WITHOUT_SUGGESTIONS",
-    fields: "documentId,revisionId,tabs(tabProperties(tabId),childTabs(tabProperties),documentTab(body(content),headers,footers,footnotes))",
+    fields: "documentId,revisionId,tabs(tabProperties(tabId),childTabs(tabProperties),documentTab(body(content),headers,footers,footnotes,suggestedDocumentStyleChanges,suggestedNamedStylesChanges))",
   });
   const doc = await requestJson<DocumentBody>(fetchImpl, DOCS_URL + id + "?" + query, { headers });
   const tab = doc.tabs?.[0];

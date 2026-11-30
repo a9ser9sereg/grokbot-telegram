@@ -33,10 +33,11 @@ const env = {
 };
 
 function sandbox(options: { copyParent?: string; sourceWritable?: boolean; conflict?: boolean; mutatedSource?: boolean;
-  disable?: boolean; failDelivery?: boolean; noJournal?: boolean; folderWritable?: boolean; expireOnRead?: boolean; hasSuggestion?: boolean; hasHeaders?: boolean; invalidKey?: boolean; suggestedFormat?: boolean } = {}) {
+  disable?: boolean; failDelivery?: boolean; noJournal?: boolean; folderWritable?: boolean; expireOnRead?: boolean; hasSuggestion?: boolean; hasHeaders?: boolean; invalidKey?: boolean; suggestedFormat?: boolean; suggestedTabStyle?: boolean; retryDelivery?: boolean } = {}) {
   let copyText = sourceText;
   let sourceChecks = 0;
   let journal = "";
+  let attempts = 0;
   let now = NOW;
   const mock = createFetchMock(call => {
     if (call.url === "https://oauth2.googleapis.com/token") {
@@ -81,6 +82,7 @@ function sandbox(options: { copyParent?: string; sourceWritable?: boolean; confl
       }
       if (options.expireOnRead) now += 2000;
       expect(url.searchParams.get("includeTabsContent")).toBe("true");
+      expect(url.searchParams.get("fields")).toContain("suggestedDocumentStyleChanges,suggestedNamedStylesChanges");
       expect(url.searchParams.get("suggestionsViewMode")).toBe(id === copyId ? "SUGGESTIONS_INLINE" : "PREVIEW_WITHOUT_SUGGESTIONS");
       return Response.json({
         documentId: id, ...(id === copyId ? { revisionId: "copy-revision" } : {}),
@@ -88,6 +90,7 @@ function sandbox(options: { copyParent?: string; sourceWritable?: boolean; confl
           tabProperties: { tabId: "t.0" },
           documentTab: {
             ...(options.hasHeaders ? { headers: { header1: { content: [] } } } : {}),
+            ...(options.suggestedTabStyle && id === copyId ? { suggestedDocumentStyleChanges: { suggestion: {} } } : {}),
             body: { content: [{ sectionBreak: {} }, {
               paragraph: { elements: [{ textRun: {
                 content: id === copyId ? copyText : sourceText,
@@ -111,6 +114,9 @@ function sandbox(options: { copyParent?: string; sourceWritable?: boolean; confl
         ? Response.json({ type: "file", encoding: "base64", sha: "sha", content: Buffer.from(journal).toString("base64") })
         : new Response(null, { status: 404 });
     }
+    if (options.retryDelivery && call.url.endsWith("/sendMessage") && ++attempts === 1) {
+      return Response.json({ ok: false, parameters: { retry_after: 2 } }, { status: 429 });
+    }
     if (options.failDelivery && call.url.endsWith("/sendMessage")) {
       return Response.json({ ok: false }, { status: 400 });
     }
@@ -120,7 +126,7 @@ function sandbox(options: { copyParent?: string; sourceWritable?: boolean; confl
     ...env, ...(options.disable ? { NAOMI_DRIVE_ENABLED: "false" } : {}),
     ...(options.noJournal ? { VAULT_GITHUB_TOKEN: "" } : {}),
     ...(options.invalidKey ? { NAOMI_DRIVE_SERVICE_ACCOUNT: "{}" } : {}),
-  }), fetchImpl: mock.fetchImpl, now: () => now });
+  }), fetchImpl: mock.fetchImpl, now: () => now, sleep: async milliseconds => { now += milliseconds; } });
   return { ...app, calls: mock.calls, copy: () => copyText, journal: () => journal,
     advance: (milliseconds: number) => { now += milliseconds; } };
 }
@@ -165,7 +171,7 @@ it.each([
 
 it.each([
   { copyParent: "other-parent" }, { sourceWritable: true }, { mutatedSource: true },
-  { disable: true }, { noJournal: true }, { folderWritable: true }, { hasSuggestion: true }, { hasHeaders: true }, { invalidKey: true }, { suggestedFormat: true },
+  { disable: true }, { noJournal: true }, { folderWritable: true }, { hasSuggestion: true }, { hasHeaders: true }, { invalidKey: true }, { suggestedFormat: true }, { suggestedTabStyle: true },
 ])(
   "fails closed when configuration, rights or file state do not match the sandbox", async options => {
     const app = sandbox(options);
@@ -233,4 +239,14 @@ it("reports an invalid RSA key as an unhealthy Drive configuration", async () =>
   const { deps } = createTestApp({ env: testEnv({ ...env, NAOMI_DRIVE_SERVICE_ACCOUNT: JSON.stringify(account) }) });
   const health = await handleHealth(deps);
   expect(await health.json()).toMatchObject({ ready: false, problems: ["NAOMI_DRIVE_SERVICE_ACCOUNT"] });
+});
+
+it("does not retry Drive text after Telegram's rate-limit wait crosses the deadline", async () => {
+  const app = sandbox({ retryDelivery: true });
+  const message = groupUpdate({ text: read });
+  message.message!.date = NOW / 1000 - 1799;
+  await postUpdate(app.deps, app.tasks, message);
+  expect(app.calls.filter(call => call.url.endsWith("/sendMessage") &&
+    JSON.stringify(call.body).includes("янтарный"))).toHaveLength(1);
+  expect(app.journal()).toBe("");
 });
