@@ -1,4 +1,5 @@
 import { configStatus } from "./config.js";
+import { driveSigningKey } from "./drive-sandbox.js";
 import type { AppDeps } from "./deps.js";
 import { json, routePath } from "./http.js";
 import { handleWebhook } from "./inbound.js";
@@ -6,14 +7,18 @@ import { handleFileDownload, handleSend, handleSendFile, handleTypingHeartbeat, 
 
 export async function handleHealth(deps: AppDeps): Promise<Response> {
   const configured = configStatus(deps.config);
-  const ready = Object.values(configured).every(Boolean) && deps.config.problems.length === 0;
+  const problems = [...deps.config.problems];
+  if (deps.config.driveSandbox && !await driveSigningKey(deps.config.driveSandbox.serviceAccount).catch(() => null)) {
+    problems.push("NAOMI_DRIVE_SERVICE_ACCOUNT");
+  }
+  const ready = Object.values(configured).every(Boolean) && problems.length === 0;
   return json(200, {
     ok: true,
     service: "grokbot-telegram",
     ready,
     configured,
     // Setting names only, never values.
-    problems: deps.config.problems,
+    problems,
   });
 }
 

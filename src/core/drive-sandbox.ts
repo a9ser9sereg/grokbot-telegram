@@ -19,6 +19,7 @@ const SCOPES = [
 ].join(" ");
 const MAX_TEXT = 1800;
 const encoder = new TextEncoder();
+const SIGNATURE_ALGORITHM = "RSASSA-PKCS1-v1_5";
 
 type Command = { op: "read" } | { op: "edit"; before: string; after: string };
 type Exchange = { reply: string; request: string; summary: string };
@@ -33,9 +34,17 @@ type FileMetadata = {
 };
 type StructuralElement = {
   sectionBreak?: object;
-  paragraph?: { elements?: Array<{
-    textRun?: { content?: string; suggestedInsertionIds?: string[]; suggestedDeletionIds?: string[] };
-  }> };
+  paragraph?: {
+    suggestedParagraphStyleChanges?: Record<string, unknown>;
+    elements?: Array<{
+      textRun?: {
+        content?: string;
+        suggestedInsertionIds?: string[];
+        suggestedDeletionIds?: string[];
+        suggestedTextStyleChanges?: Record<string, unknown>;
+      };
+    }>;
+  };
 };
 type DocumentBody = {
   documentId?: string;
@@ -84,16 +93,19 @@ async function requestJson<T>(fetchImpl: typeof fetch, url: string, init: Reques
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.bytes)) as T;
 }
 
+export async function driveSigningKey(account: DriveSandboxConfig["serviceAccount"]) {
+  return crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(account.key), ch => ch.charCodeAt(0)),
+    { name: SIGNATURE_ALGORITHM, hash: "SHA-256" }, false, ["sign"]);
+}
+
 async function accessToken(deps: AppDeps, cfg: DriveSandboxConfig): Promise<string> {
   const account = cfg.serviceAccount;
-  const algorithm = "RSASSA-PKCS1-v1_5";
-  const key = await crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(account.key), ch => ch.charCodeAt(0)),
-    { name: algorithm, hash: "SHA-256" }, false, ["sign"]);
+  const key = await driveSigningKey(account);
   const encode = (value: object) => bytesToBase64Url(encoder.encode(JSON.stringify(value)));
   const now = Math.floor(deps.now() / 1000);
   const unsigned = encode({ alg: "RS256", typ: "JWT", kid: account.keyId }) + "." +
     encode({ iss: account.email, scope: SCOPES, aud: TOKEN_URL, iat: now, exp: now + 300 });
-  const signature = await crypto.subtle.sign(algorithm, key, encoder.encode(unsigned));
+  const signature = await crypto.subtle.sign(SIGNATURE_ALGORITHM, key, encoder.encode(unsigned));
   const token = await requestJson<{ access_token?: string }>(deps.fetchImpl, TOKEN_URL, {
     method: "POST",
     body: new URLSearchParams({
@@ -146,11 +158,13 @@ function tabText(tab: NonNullable<DocumentBody["tabs"]>[number]): string {
   let result = "";
   for (const [index, element] of elements.entries()) {
     if (index === 0 && element.sectionBreak) continue;
-    if (!element.paragraph?.elements?.length) throw new Error("unsupported_document");
+    if (!element.paragraph?.elements?.length ||
+        Object.keys(element.paragraph.suggestedParagraphStyleChanges ?? {}).length) throw new Error("unsupported_document");
     for (const part of element.paragraph.elements) {
       const run = part.textRun;
       const text = run?.content;
-      if (!run || typeof text !== "string" || run.suggestedInsertionIds?.length || run.suggestedDeletionIds?.length) {
+      if (!run || typeof text !== "string" || run.suggestedInsertionIds?.length || run.suggestedDeletionIds?.length ||
+          Object.keys(run.suggestedTextStyleChanges ?? {}).length) {
         throw new Error("unsupported_document");
       }
       result += text;
@@ -161,9 +175,10 @@ function tabText(tab: NonNullable<DocumentBody["tabs"]>[number]): string {
   return result;
 }
 
-async function document(fetchImpl: typeof fetch, headers: RequestInit["headers"], id: string) {
+async function document(fetchImpl: typeof fetch, headers: RequestInit["headers"], id: string, editable: boolean) {
   const query = new URLSearchParams({
     includeTabsContent: "true",
+    suggestionsViewMode: editable ? "SUGGESTIONS_INLINE" : "PREVIEW_WITHOUT_SUGGESTIONS",
     fields: "documentId,revisionId,tabs(tabProperties(tabId),childTabs(tabProperties),documentTab(body(content),headers,footers,footnotes))",
   });
   const doc = await requestJson<DocumentBody>(fetchImpl, DOCS_URL + id + "?" + query, { headers });
@@ -204,14 +219,14 @@ export async function answerDriveSandbox(deps: AppDeps, wake: WakeEvent, wasRese
     const [, source] = await Promise.all([
       checkFolder(fetchImpl, headers, cfg.folderId), metadata(fetchImpl, headers, cfg, false),
     ]);
-    const original = await document(fetchImpl, headers, source.id);
+    const original = await document(fetchImpl, headers, source.id, false);
     if (command.op === "read") {
       if ((await metadata(fetchImpl, headers, cfg, false)).version !== source.version || !driveSandboxActive(deps, wake)) return null;
       return reply(original.text.trimEnd() + "\n\n" + source.link, "Прочитала исходник из тестовой папки Google Drive.");
     }
 
     const copied = await metadata(fetchImpl, headers, cfg, true);
-    const copy = await document(fetchImpl, headers, copied.id);
+    const copy = await document(fetchImpl, headers, copied.id, true);
     const offset = original.text.indexOf(command.before);
     if (offset < 0 || original.text.indexOf(command.before, offset + 1) >= 0) {
       return reply("В исходнике должна быть ровно одна такая фраза.", "Проверила однозначность правки копии в Google Drive.");
@@ -243,7 +258,7 @@ export async function answerDriveSandbox(deps: AppDeps, wake: WakeEvent, wasRese
         }),
       });
     if (update.replies?.length !== 1 || update.replies[0]?.replaceAllText?.occurrencesChanged !== 1 ||
-        (await document(fetchImpl, headers, copied.id)).text !== expected) throw new Error("drive_edit_unverified");
+        (await document(fetchImpl, headers, copied.id, true)).text !== expected) throw new Error("drive_edit_unverified");
     return driveSandboxActive(deps, wake) ? success() : null;
   } catch {
     return reply("Не смогла подтвердить операцию. Проверь доступ и текущее состояние тестовых документов в Drive.",

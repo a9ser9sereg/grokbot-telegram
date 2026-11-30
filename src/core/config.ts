@@ -246,7 +246,9 @@ function readDriveServiceAccount(value: string): DriveSandboxConfig["serviceAcco
         !/^[\w.-]+@[\w.-]+\.iam\.gserviceaccount\.com$/u.test(account.client_email) ||
         typeof account.private_key !== "string") return null;
     const pem = /^-----BEGIN PRIVATE KEY-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END PRIVATE KEY-----$/u.exec(account.private_key.trim());
-    return pem?.[1] ? { email: account.client_email, key: pem[1].replace(/\s+/gu, ""), keyId: account.private_key_id } : null;
+    const key = pem?.[1]?.replace(/\s+/gu, "");
+    return key && key.length >= 1024 && key.length <= 8192
+      ? { email: account.client_email, key, keyId: account.private_key_id } : null;
   } catch {
     return null;
   }

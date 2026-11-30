@@ -220,7 +220,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
         final: true,
       }),
     }), deps, workspace ? { transcriptText: "Обработала команду GitHub." } :
-      drive ? { transcriptText: "Обработала запрос к тестовой папке Google Drive." } :
+      drive ? { transcriptText: "Обработала запрос к тестовой папке Google Drive.", active: () => driveSandboxActive(deps, wake) } :
       cellQuery ? { transcriptText: journal?.summary ?? "Обработала запрос по ячейкам Excel." } : undefined);
     const result = await sent.json() as { ambiguous?: boolean; error?: string; sent_parts?: number };
     if (sent.ok && entry && !queued) {

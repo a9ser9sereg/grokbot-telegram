@@ -1,5 +1,6 @@
 import { generateKeyPairSync, verify } from "node:crypto";
 import { expect, it } from "vitest";
+import { handleHealth } from "../src/core/handler.js";
 import { scopeKey } from "../src/core/store.js";
 import { createFetchMock, createTestApp, defaultResponse, groupUpdate, NOW, postUpdate, testEnv } from "./helpers.js";
 
@@ -32,7 +33,7 @@ const env = {
 };
 
 function sandbox(options: { copyParent?: string; sourceWritable?: boolean; conflict?: boolean; mutatedSource?: boolean;
-  disable?: boolean; failDelivery?: boolean; noJournal?: boolean; folderWritable?: boolean; expireOnRead?: boolean; hasSuggestion?: boolean; hasHeaders?: boolean; invalidKey?: boolean } = {}) {
+  disable?: boolean; failDelivery?: boolean; noJournal?: boolean; folderWritable?: boolean; expireOnRead?: boolean; hasSuggestion?: boolean; hasHeaders?: boolean; invalidKey?: boolean; suggestedFormat?: boolean } = {}) {
   let copyText = sourceText;
   let sourceChecks = 0;
   let journal = "";
@@ -80,6 +81,7 @@ function sandbox(options: { copyParent?: string; sourceWritable?: boolean; confl
       }
       if (options.expireOnRead) now += 2000;
       expect(url.searchParams.get("includeTabsContent")).toBe("true");
+      expect(url.searchParams.get("suggestionsViewMode")).toBe(id === copyId ? "SUGGESTIONS_INLINE" : "PREVIEW_WITHOUT_SUGGESTIONS");
       return Response.json({
         documentId: id, ...(id === copyId ? { revisionId: "copy-revision" } : {}),
         tabs: [{
@@ -90,6 +92,7 @@ function sandbox(options: { copyParent?: string; sourceWritable?: boolean; confl
               paragraph: { elements: [{ textRun: {
                 content: id === copyId ? copyText : sourceText,
                 ...(options.hasSuggestion && id === copyId ? { suggestedInsertionIds: ["suggestion"] } : {}),
+                ...(options.suggestedFormat && id === copyId ? { suggestedTextStyleChanges: { suggestion: {} } } : {}),
               } }] },
             }] },
           },
@@ -162,7 +165,7 @@ it.each([
 
 it.each([
   { copyParent: "other-parent" }, { sourceWritable: true }, { mutatedSource: true },
-  { disable: true }, { noJournal: true }, { folderWritable: true }, { hasSuggestion: true }, { hasHeaders: true }, { invalidKey: true },
+  { disable: true }, { noJournal: true }, { folderWritable: true }, { hasSuggestion: true }, { hasHeaders: true }, { invalidKey: true }, { suggestedFormat: true },
 ])(
   "fails closed when configuration, rights or file state do not match the sandbox", async options => {
     const app = sandbox(options);
@@ -207,4 +210,27 @@ it.each([read, edit])("rechecks expiry after the last durable-store wait", async
   expect(app.calls.some(call => call.url.includes(":batchUpdate"))).toBe(false);
   expect(JSON.stringify(app.calls.filter(call => call.url.endsWith("/sendMessage")))).not.toContain("янтарный");
   expect(app.journal()).toBe("");
+});
+
+it("does not send Drive content if the final delivery claim crosses the deadline", async () => {
+  const app = sandbox();
+  const message = groupUpdate({ text: read });
+  message.message!.date = NOW / 1000 - 1799;
+  const claimSend = app.deps.store.claimSend.bind(app.deps.store);
+  app.deps.store.claimSend = async (...args) => {
+    if (args[0].endsWith(":final")) app.advance(2000);
+    return claimSend(...args);
+  };
+  await postUpdate(app.deps, app.tasks, message);
+  expect(app.calls.some(call => call.url.startsWith("https://docs.googleapis.com/"))).toBe(true);
+  expect(JSON.stringify(app.calls.filter(call => call.url.endsWith("/sendMessage")))).not.toContain("янтарный");
+  expect(app.journal()).toBe("");
+});
+
+it("reports an invalid RSA key as an unhealthy Drive configuration", async () => {
+  const account = JSON.parse(env.NAOMI_DRIVE_SERVICE_ACCOUNT) as { private_key: string };
+  account.private_key = "-----BEGIN PRIVATE KEY-----\n" + "A".repeat(1600) + "\n-----END PRIVATE KEY-----";
+  const { deps } = createTestApp({ env: testEnv({ ...env, NAOMI_DRIVE_SERVICE_ACCOUNT: JSON.stringify(account) }) });
+  const health = await handleHealth(deps);
+  expect(await health.json()).toMatchObject({ ready: false, problems: ["NAOMI_DRIVE_SERVICE_ACCOUNT"] });
 });
