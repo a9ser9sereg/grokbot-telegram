@@ -12,6 +12,7 @@ import { answerWithOpenAI } from "./openai.js";
 import { WEB_SEARCH_COMMAND, webSearchRequest } from "./web-search.js";
 import { EXCEL_CELLS_COMMAND, excelCellsCommand } from "./excel-cells.js";
 import { EXCEL_DOCUMENT_COMMAND, excelDocumentRequest } from "./excel-document.js";
+import { freshPowerPointRequest, POWERPOINT_DOCUMENT_COMMAND, powerpointDocumentRequest } from "./powerpoint-document.js";
 import { WORD_DOCUMENT_COMMAND, wordDocumentRequest } from "./word-document.js";
 import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner, workspaceQuoted } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
@@ -97,7 +98,9 @@ async function handleClaimedUpdate(
 
   const cellsCommand = excelCellsCommand(deps.config, messageText(incoming), incoming.chat.type === "private",
     isReplyToBot(incoming, deps.config));
-  const message = sanitizeWorkspaceReply(incoming, cellsCommand);
+  const privateChat = incoming.chat.type === "private";
+  const allowUnaddressedPowerPoint = privateChat && deps.config.openaiPowerPointDocument;
+  const message = sanitizeWorkspaceReply(incoming, cellsCommand, allowUnaddressedPowerPoint);
   const chatId = String(message.chat.id);
   const sender = senderUser(message);
   const userId = sender ? String(sender.id) : null;
@@ -124,15 +127,19 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
-  const privateChat = message.chat.type === "private";
   const ownText = message.text ?? "";
   const directCommand = cellsCommand ? EXCEL_CELLS_COMMAND
     : webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
     : wordDocumentRequest(deps.config, ownText, privateChat) ? WORD_DOCUMENT_COMMAND
     : excelDocumentRequest(deps.config, ownText, privateChat) ? EXCEL_DOCUMENT_COMMAND
+    : powerpointDocumentRequest(deps.config, ownText, privateChat) ? POWERPOINT_DOCUMENT_COMMAND
     : workspaceCommand(deps.config, ownText, privateChat) ? WORKSPACE_GITHUB_COMMAND : null;
   const workCommand = directCommand !== null;
-  if ((!workCommand && (reservedWorkspaceText(messageText(message)) || documentRequestLabel(messageText(message)))) ||
+  if (directCommand === POWERPOINT_DOCUMENT_COMMAND &&
+      (!workspaceOwner(deps.config, userId) || !freshPowerPointRequest(deps.config, message.date, now))) {
+    return json(200, { ok: true });
+  }
+  if ((!workCommand && (reservedWorkspaceText(messageText(message)) || documentRequestLabel(messageText(message), allowUnaddressedPowerPoint))) ||
       (isForwarded(message) && workspaceHistoryText(messageText(message)))) return json(200, { ok: true });
   const privateWorkspaceOwner = privateChat && workspaceOwner(deps.config, userId) &&
     workspaceChat(deps.config, message.chat.type, chatId, userId);

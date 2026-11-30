@@ -19,11 +19,13 @@ export function isExcelWorkbook(name: string | null | undefined, mime: string | 
 
 export const WORD_REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:word[ -](?:документ|файл)|(?:документ|файл)\s+(?:word|docx)|docx)(?=$|[\s,:.?!])/iu;
 export const EXCEL_REQUEST = /^(?:пожалуйста,?\s+)?(?:создай|сделай|подготовь|собери|оформи)\s+(?:excel[ -](?:таблицу|файл)|(?:таблицу|файл)\s+(?:excel|xlsx)|xlsx)(?=$|[\s,:.?!])/iu;
-export function documentRequestLabel(text: string): string | null {
+export const POWERPOINT_REQUEST = /^(?:пожалуйста,?\s+)?(?:(?:можешь|могла\s+бы)\s+(?:создать|сделать|подготовить|собрать|оформить)|создай|сделай|подготовь|собери|оформи)\s+(?:мне\s+)?(?:презентацию(?:\s+(?:в\s+)?(?:powerpoint|\.?pptx))?|(?:powerpoint|\.?pptx)[ -](?:презентацию|файл)|файл\s+(?:powerpoint|\.?pptx)|\.?pptx)(?=$|[\s,:.?!])/iu;
+export function documentRequestLabel(text: string, allowUnaddressedPowerPoint = false): string | null {
   const { body, addressee } = workspaceAddress(text);
   if ((!addressee || ["наоми", "naomi", "@naomichatgpt_bot"].includes(addressee)) &&
       excelCellIntent(text) !== null) return "Запрос значений ячеек Excel";
   if (EXCEL_REQUEST.test(body)) return "Запрос на таблицу Excel";
+  if ((addressee ? ["наоми", "naomi", "@naomichatgpt_bot"].includes(addressee) : allowUnaddressedPowerPoint) && POWERPOINT_REQUEST.test(body)) return "Запрос на презентацию PowerPoint";
   if (WORD_REQUEST.test(body)) return "Запрос на документ Word";
   return null;
 }
