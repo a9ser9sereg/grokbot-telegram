@@ -13,10 +13,14 @@ const env = testEnv({
 });
 
 it("runs a separate suite once, sends its report to the originating topic and queues a matching journal entry", async () => {
-  const fetch = createFetchMock(call => defaultResponse(call, 230));
+  const fetch = createFetchMock(call => call.url.endsWith("/sendDocument")
+    ? Response.json({ ok: true, result: { message_id: 230 } }) : defaultResponse(call, 1));
   const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
   app.deps.runTestWorkspace = vi.fn(run);
-  const entry = vi.fn<(entry: JournalEntry) => Promise<void>>().mockResolvedValue(undefined);
+  const entry = vi.fn(async (record: JournalEntry) => {
+    expect(await app.deps.store.readSend(`${record.wakeId}:final`, app.deps.now()))
+      .toMatchObject({ state: "sent", message_ids: [230] });
+  });
   app.deps.enqueueJournal = entry;
   const update = groupUpdate({ text, threadId: 13 });
   await postUpdate(app.deps, app.tasks, update);
@@ -74,4 +78,16 @@ it("leaves other assistants' normal conversation routing intact", async () => {
   const app = createTestApp({ env: testEnv({ TELEGRAM_BOT_USERNAME: "other_bot" }) });
   await postUpdate(app.deps, app.tasks, groupUpdate({ text: text.replace("Наоми", "@other_bot") }));
   expect(app.calls.some(call => call.url.startsWith("https://grok.example/hook"))).toBe(true);
+});
+
+it("does not queue a report summary when Telegram rejects the attachment", async () => {
+  const fetch = createFetchMock(call => call.url.endsWith("/sendDocument")
+    ? Response.json({ ok: false }, { status: 400 }) : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  app.deps.runTestWorkspace = run;
+  const journal = vi.fn(async () => {});
+  app.deps.enqueueJournal = journal;
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text }));
+  expect(fetch.calls.some(call => call.url.endsWith("/sendDocument"))).toBe(true);
+  expect(journal).not.toHaveBeenCalled();
 });

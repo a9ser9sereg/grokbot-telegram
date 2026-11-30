@@ -187,17 +187,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   const entry = journal?.request && journal.summary
     ? { ...journal, wakeId: wake.reply.wake_id, answeredAt: deps.now() }
     : null;
-  let queued = false;
-  if (entry && deps.enqueueJournal) {
-    try {
-      await deps.enqueueJournal(entry);
-      queued = true;
-    } catch {
-      // A queue call can time out after accepting the entry. The worker checks the
-      // Telegram receipt, and Git writes dedupe either delivery path by wake id.
-      deps.log({ event: "journal_enqueue_failed" });
-    }
-  }
+  const queued = entry && !test ? await enqueueJournal(deps, entry) : false;
   if (await wasReset(deps, wake)) return await finishReset(deps, wake);
 
   if (driveWake && !driveSandboxActive(deps, wake)) {
@@ -228,7 +218,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
       drive ? { transcriptText: "Обработала запрос к тестовой папке Google Drive.", active: () => driveSandboxActive(deps, wake) } :
       cellQuery ? { transcriptText: journal?.summary ?? "Обработала запрос по ячейкам Excel." } : undefined);
     const result = await sent.json() as { ambiguous?: boolean; error?: string; sent_parts?: number };
-    if (sent.ok && entry && !queued) {
+    if (sent.ok && entry && !queued && (!test || !await enqueueJournal(deps, entry))) {
       await retryJournalFallback(deps, entry);
     }
     if (sent.ok || result.error === "wake_closed") {
@@ -282,6 +272,18 @@ function sendGeneratedFile(
     method: "POST", headers: { authorization: `Bearer ${wake.reply.token}`, "content-type": attachment.mime },
     body: file,
   }), deps);
+}
+
+async function enqueueJournal(deps: AppDeps, entry: JournalEntry): Promise<boolean> {
+  if (!deps.enqueueJournal) return false;
+  try {
+    await deps.enqueueJournal(entry);
+    return true;
+  } catch {
+    // A timed-out queue call may have succeeded. Git writes dedupe by wake id.
+    deps.log({ event: "journal_enqueue_failed" });
+    return false;
+  }
 }
 
 async function retryJournalFallback(deps: AppDeps, entry: JournalEntry): Promise<void> {
