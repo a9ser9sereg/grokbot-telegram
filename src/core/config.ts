@@ -25,6 +25,7 @@ export interface Config {
   openaiExcelDocument: boolean;
   openaiPowerPointDocument: boolean;
   openaiPowerPointEdit: boolean;
+  testWorkspaceChatId: string;
   driveSandbox: DriveSandboxConfig | null;
   vaultRepo: string;
   vaultToken: string;
@@ -338,6 +339,7 @@ export function loadConfig(env: EnvSource): Config {
     openaiExcelDocument: readBool(env, "OPENAI_EXCEL_DOCUMENT"),
     openaiPowerPointDocument: readBool(env, "OPENAI_POWERPOINT_DOCUMENT"),
     openaiPowerPointEdit: readBool(env, "OPENAI_POWERPOINT_EDIT"),
+    testWorkspaceChatId: readString(env, "NAOMI_TEST_WORKSPACE_CHAT_ID"),
     driveSandbox,
     vaultRepo,
     vaultToken,

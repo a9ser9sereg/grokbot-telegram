@@ -1,0 +1,94 @@
+import { expect, it, vi } from "vitest";
+import runner from "../src/adapters/cloudflare/test-workspace.js";
+import type { JournalEntry } from "../src/core/journal.js";
+import { TEST_REPORT_NAME } from "../src/core/test-workspace.js";
+import { createFetchMock, createTestApp, defaultResponse, groupUpdate, postUpdate, testEnv } from "./helpers.js";
+
+const text = "Наоми, запусти тесты в отдельной рабочей среде и пришли отчёт.";
+const run = () => runner.fetch(new Request("https://test-workspace.internal/run", { method: "POST" }));
+const env = testEnv({
+  OPENAI_MODEL: "gpt-4.1-mini", OPENAI_API_KEY: "test-openai-key", WAKE_ON_ANY_FROM: "42",
+  NAOMI_TEST_WORKSPACE_CHAT_ID: "-500", ALLOWLIST_CHAT_IDS: "-500,-501",
+  VAULT_GITHUB_REPO: "example/vault", VAULT_GITHUB_TOKEN: "test-vault-token",
+});
+
+it("runs a separate suite once, sends its report to the originating topic and queues a matching journal entry", async () => {
+  const fetch = createFetchMock(call => call.url.endsWith("/sendDocument")
+    ? Response.json({ ok: true, result: { message_id: 230 } }) : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  app.deps.runTestWorkspace = vi.fn(run);
+  let receiptAtEnqueue: Awaited<ReturnType<typeof app.deps.store.readSend>> = null;
+  const entry = vi.fn(async (record: JournalEntry) => {
+    receiptAtEnqueue = await app.deps.store.readSend(`${record.wakeId}:final`, app.deps.now());
+  });
+  app.deps.enqueueJournal = entry;
+  const update = groupUpdate({ text, threadId: 13 });
+  await postUpdate(app.deps, app.tasks, update);
+  await postUpdate(app.deps, app.tasks, update);
+  expect(app.deps.runTestWorkspace).toHaveBeenCalledTimes(1);
+  expect(fetch.calls.some(call => call.url.includes("api.openai.com"))).toBe(false);
+  const sends = fetch.calls.filter(call => call.url.endsWith("/sendDocument"));
+  expect(sends).toHaveLength(1);
+  const form = sends[0]!.body as FormData;
+  expect(form.get("message_thread_id")).toBe("13");
+  expect(form.get("reply_parameters")).toContain('"message_id":31');
+  const file = form.get("document") as File;
+  expect(file.name).toBe(TEST_REPORT_NAME);
+  const report = await file.text();
+  expect(report.match(/^PASS /gm)).toHaveLength(3);
+  expect(report).toContain("excel-smoke-v1");
+  expect(entry).toHaveBeenCalledTimes(1);
+  expect(receiptAtEnqueue).toMatchObject({ state: "sent", message_ids: [230] });
+  expect(report).toContain(entry.mock.calls[0]![0].summary);
+});
+
+it.each([
+  groupUpdate({ text, userId: 43 }),
+  groupUpdate({ text, chatId: -501 }),
+  groupUpdate({ text, edited: true }),
+  groupUpdate({ text, entities: [{ type: "blockquote", offset: 0, length: text.length }] }),
+  groupUpdate({ text: text.replace("Наоми", "@other_bot") }),
+])("drops unauthorized or ineligible requests", async update => {
+  const app = createTestApp({ env });
+  app.deps.runTestWorkspace = vi.fn(run);
+  await postUpdate(app.deps, app.tasks, update);
+  expect(app.deps.runTestWorkspace).not.toHaveBeenCalled();
+  expect(app.calls).toHaveLength(0);
+});
+
+it("rejects requests with input and returns a fresh receipt per run", async () => {
+  const request = new Request("https://test-workspace.internal/run", { method: "POST", body: "payload" });
+  expect((await runner.fetch(request)).status).toBe(404);
+  const first = await (await run()).json() as { run: string; results: boolean[] };
+  const second = await (await run()).json() as typeof first;
+  expect(first.results).toEqual([true, true, true]);
+  expect(second.run).not.toBe(first.run);
+});
+
+it("reports service failure without an attachment or model call", async () => {
+  const app = createTestApp({ env });
+  app.deps.runTestWorkspace = async () => Response.json({ results: [true, true, true] });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text }));
+  expect(app.calls.some(call => call.url.endsWith("/sendDocument") || call.url.includes("api.openai.com"))).toBe(false);
+  expect(app.calls.find(call => call.url.endsWith("/sendMessage"))?.body).toMatchObject({
+    text: expect.stringContaining("Не получила отчёт"),
+  });
+});
+
+it("leaves other assistants' normal conversation routing intact", async () => {
+  const app = createTestApp({ env: testEnv({ TELEGRAM_BOT_USERNAME: "other_bot" }) });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: text.replace("Наоми", "@other_bot") }));
+  expect(app.calls.some(call => call.url.startsWith("https://grok.example/hook"))).toBe(true);
+});
+
+it("does not queue a report summary when Telegram rejects the attachment", async () => {
+  const fetch = createFetchMock(call => call.url.endsWith("/sendDocument")
+    ? Response.json({ ok: false }, { status: 400 }) : defaultResponse(call, 1));
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  app.deps.runTestWorkspace = run;
+  const journal = vi.fn(async () => {});
+  app.deps.enqueueJournal = journal;
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text }));
+  expect(fetch.calls.some(call => call.url.endsWith("/sendDocument"))).toBe(true);
+  expect(journal).not.toHaveBeenCalled();
+});
