@@ -5,6 +5,14 @@ import { DEFAULT_WAKE_COMMANDS, TELEGRAM_REACTION_EMOJI } from "./types.js";
 /** Telegram lets a bot download 20 MB. The same cap keeps an upload inside a Worker's memory. */
 export const MAX_FILE_BYTES_LIMIT = 20 * 1024 * 1024;
 
+export interface DriveSandboxConfig {
+  folderId: string;
+  sourceId: string;
+  copyId: string;
+  chatId: string;
+  serviceAccount: string;
+}
+
 export interface Config {
   telegramBotToken: string;
   telegramWebhookSecret: string;
@@ -17,6 +25,7 @@ export interface Config {
   openaiExcelDocument: boolean;
   openaiPowerPointDocument: boolean;
   openaiPowerPointEdit: boolean;
+  driveSandbox: DriveSandboxConfig | null;
   vaultRepo: string;
   vaultToken: string;
   workspaceGitHubOwner: string;
@@ -283,6 +292,23 @@ export function loadConfig(env: EnvSource): Config {
       (openaiModel && readBool(env, "VAULT_JOURNAL_REQUIRED") && wakeOnAnyFrom.size === 0)) {
     problems.push("WAKE_ON_ANY_FROM");
   }
+  const vaultRepo = readString(env, "VAULT_GITHUB_REPO");
+  const vaultToken = readString(env, "VAULT_GITHUB_TOKEN");
+  let driveSandbox: DriveSandboxConfig | null = null;
+  if (readBool(env, "NAOMI_DRIVE_ENABLED")) {
+    const folderId = readString(env, "NAOMI_DRIVE_FOLDER_ID");
+    const sourceId = readString(env, "NAOMI_DRIVE_SOURCE_ID");
+    const copyId = readString(env, "NAOMI_DRIVE_COPY_ID");
+    const chatId = readString(env, "NAOMI_DRIVE_CHAT_ID");
+    const serviceAccount = readString(env, "NAOMI_DRIVE_SERVICE_ACCOUNT");
+    const ids = [folderId, sourceId, copyId];
+    if (openaiModel && wakeOnAnyFrom.size === 1 && /^-\d+$/.test(chatId) && allowlistChatIds.has(chatId) &&
+        serviceAccount && /^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(vaultRepo) && vaultToken && ids.every(id => /^[\w-]{10,120}$/.test(id)) && new Set(ids).size === ids.length) {
+      driveSandbox = { folderId, sourceId, copyId, chatId, serviceAccount };
+    } else {
+      problems.push("NAOMI_DRIVE_SANDBOX");
+    }
+  }
   return {
     telegramBotToken: token,
     telegramWebhookSecret: isValidWebhookSecret(webhookSecret) ? webhookSecret : "",
@@ -295,8 +321,9 @@ export function loadConfig(env: EnvSource): Config {
     openaiExcelDocument: readBool(env, "OPENAI_EXCEL_DOCUMENT"),
     openaiPowerPointDocument: readBool(env, "OPENAI_POWERPOINT_DOCUMENT"),
     openaiPowerPointEdit: readBool(env, "OPENAI_POWERPOINT_EDIT"),
-    vaultRepo: readString(env, "VAULT_GITHUB_REPO"),
-    vaultToken: readString(env, "VAULT_GITHUB_TOKEN"),
+    driveSandbox,
+    vaultRepo,
+    vaultToken,
     workspaceGitHubOwner: readString(env, "WORKSPACE_GITHUB_OWNER").toLowerCase(),
     workspaceGitHubToken: readString(env, "WORKSPACE_GITHUB_TOKEN"),
     grokWebhookUrl,

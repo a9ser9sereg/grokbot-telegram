@@ -31,6 +31,13 @@ export function workspaceAddress(text: string): { addressee: string | null; body
   return { addressee: match?.[1]?.toLowerCase() ?? null, body: text.slice(match?.[0].length ?? 0) };
 }
 
+export const DRIVE_SANDBOX_HEADER = "Google Drive · тестовая папка";
+
+export function driveSandboxIntent(text: string): boolean {
+  const { body } = workspaceAddress(text);
+  return /^(?:прочитай\s+исходник|замени\s+в\s+копии)\s+в\s+google\s+drive(?=$|[\s.,!?])/iu.test(body);
+}
+
 function targetFromUrl(raw: string): WorkspaceTarget | null {
   // Slash-containing branch names are ambiguous in a blob URL. Resolve only
   // an explicit default branch or a commit SHA, and verify it against the API.

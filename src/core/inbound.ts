@@ -8,6 +8,8 @@ import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
 import { documentRequestLabel, hasPowerPointEditSource } from "./document-request.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
+import { driveSandboxAllowed, DRIVE_SANDBOX_COMMAND } from "./drive-sandbox.js";
+import { driveSandboxIntent, workspaceAddress } from "./workspace-language.js";
 import { answerWithOpenAI } from "./openai.js";
 import { WEB_SEARCH_COMMAND, webSearchRequest } from "./web-search.js";
 import { EXCEL_CELLS_COMMAND, excelCellsCommand } from "./excel-cells.js";
@@ -132,7 +134,12 @@ async function handleClaimedUpdate(
   }
 
   const ownText = message.text ?? "";
-  const directCommand = cellsCommand ? EXCEL_CELLS_COMMAND
+  const driveIntent = driveSandboxIntent(cleanText(ownText));
+  if (driveIntent && !driveSandboxAllowed(deps.config, message.chat.type, chatId, userId, workspaceAddress(ownText).addressee)) {
+    return json(200, { ok: true });
+  }
+  const directCommand = driveIntent ? DRIVE_SANDBOX_COMMAND
+    : cellsCommand ? EXCEL_CELLS_COMMAND
     : editCommand ? POWERPOINT_EDIT_COMMAND
     : webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
     : wordDocumentRequest(deps.config, ownText, privateChat) ? WORD_DOCUMENT_COMMAND

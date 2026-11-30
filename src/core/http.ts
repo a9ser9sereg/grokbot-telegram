@@ -47,7 +47,7 @@ export async function readLimitedBody(
 }
 
 export async function readLimitedBytes(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   maxBytes: number,
 ): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; response: Response }> {
   const tooLarge = { ok: false as const, response: json(413, { ok: false, error: "file_too_large", max_bytes: maxBytes }) };

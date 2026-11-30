@@ -1,5 +1,6 @@
 import { EXCEL_CELLS_HEADER } from "./document-request.js";
 import { displayString, excelCellsRequest, EXCEL_CELL_FILE_LIMIT, EXCEL_CELLS_COMMAND, readExcelCells } from "./excel-cells.js";
+import { answerDriveSandbox, DRIVE_SANDBOX_COMMAND } from "./drive-sandbox.js";
 import type { AppDeps } from "./deps.js";
 import { journalEnabled, journalLine, writeDeliveredJournal, type JournalEntry } from "./journal.js";
 import { CONTEXT_MAX_AGE_SECONDS, scopeKey } from "./store.js";
@@ -47,6 +48,9 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   }
   const workspace = workspaceWake ? await answerWorkspace(deps, wake) : null;
   if (workspaceWake && !workspace) return failed(0, "workspace_rejected");
+  const driveWake = wake.command === DRIVE_SANDBOX_COMMAND;
+  const drive = driveWake ? await answerDriveSandbox(deps, wake, () => wasReset(deps, wake)) : null;
+  if (driveWake && !drive) return failed(0, "drive_sandbox_rejected");
   const webSearch = wake.command === WEB_SEARCH_COMMAND ? await answerWebSearch(deps, wake) : null;
   const word = wake.command === WORD_DOCUMENT_COMMAND ? await answerWordDocument(deps, wake) : null;
   const excel = wake.command === EXCEL_DOCUMENT_COMMAND ? answerExcelDocument(deps, wake) : null;
@@ -70,6 +74,9 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   if (workspace) {
     text = workspace.reply;
     if (logging) journal = { request: workspace.request, summary: workspace.summary };
+  } else if (drive) {
+    text = drive.reply;
+    if (logging) journal = { request: drive.request, summary: drive.summary };
   } else if (webSearch) {
     text = webSearch.reply;
     if (logging) journal = { request: webSearch.request, summary: webSearch.summary };
@@ -209,6 +216,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
         final: true,
       }),
     }), deps, workspace ? { transcriptText: "Обработала команду GitHub." } :
+      drive ? { transcriptText: "Обработала запрос к тестовой папке Google Drive." } :
       cellQuery ? { transcriptText: journal?.summary ?? "Обработала запрос по ячейкам Excel." } : undefined);
     const result = await sent.json() as { ambiguous?: boolean; error?: string; sent_parts?: number };
     if (sent.ok && entry && !queued) {
