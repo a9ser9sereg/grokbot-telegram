@@ -25,7 +25,7 @@ interface SendBody {
 
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 
-export async function handleSend(request: Request, deps: AppDeps, options?: { transcriptText: string }): Promise<Response> {
+export async function handleSend(request: Request, deps: AppDeps, options?: { transcriptText: string; active?: () => boolean }): Promise<Response> {
   const credential = await authenticate(request, deps);
   if (!credential.ok) return credential.response;
   const parsed = await readJson(request, deps.config.maxBodyBytes);
@@ -62,6 +62,7 @@ export async function handleSend(request: Request, deps: AppDeps, options?: { tr
     idempotencyKey,
     replyTo,
     disableNotification: typeof body.disable_notification === "boolean" ? body.disable_notification : null,
+    active: options?.active,
     items: parts.map((part, index) => ({
       transcript: options ? (index === 0 ? options.transcriptText : "") : part,
       send(silent) {
@@ -74,7 +75,7 @@ export async function handleSend(request: Request, deps: AppDeps, options?: { tr
         } = { chat_id: chatId, text: part, disable_notification: silent };
         if (typeof threadId === "number") input.message_thread_id = threadId;
         if (index === 0 && typeof replyTo === "number") input.reply_to_message_id = replyTo;
-        return deps.telegram.sendMessage(input);
+        return deps.telegram.sendMessage(input, options?.active);
       },
     })),
   });
@@ -289,6 +290,7 @@ interface SendPlan {
   replyTo: number | null;
   disableNotification: boolean | null;
   items: SendItem[];
+  active?: () => boolean;
 }
 
 /**
@@ -320,7 +322,8 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   const scope = scopeKey(chatId, typeof threadId === "number" ? threadId : null);
   const messageIds: number[] = [];
   for (const item of items) {
-    if (auth.wakeId && origin !== null && origin <= await deps.store.contextFloor(chatId)) {
+    const reset = auth.wakeId && origin !== null && origin <= await deps.store.contextFloor(chatId);
+    if (reset || (plan.active && !plan.active())) {
       if (sendKey) {
         if (messageIds.length > 0) {
           await deps.store.finishSend(sendKey, { state: "ambiguous", message_ids: messageIds }, deps.now(), sendTtlMs);
@@ -328,7 +331,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
           await deps.store.releaseSend(sendKey);
         }
       }
-      await deps.typing.stop(scope, auth.wakeId).catch(() => undefined);
+      if (auth.wakeId) await deps.typing.stop(scope, auth.wakeId).catch(() => undefined);
       return json(409, { ok: false, error: "wake_closed" });
     }
     const sent = await item.send(silent);
