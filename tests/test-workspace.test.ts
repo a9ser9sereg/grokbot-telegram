@@ -17,7 +17,7 @@ it("runs a separate suite once, sends its report to the originating topic and qu
     ? Response.json({ ok: true, result: { message_id: 230 } }) : defaultResponse(call, 1));
   const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
   app.deps.runTestWorkspace = vi.fn(run);
-  let receiptAtEnqueue: Awaited<ReturnType<typeof app.deps.store.readSend>>;
+  let receiptAtEnqueue: Awaited<ReturnType<typeof app.deps.store.readSend>> = null;
   const entry = vi.fn(async (record: JournalEntry) => {
     receiptAtEnqueue = await app.deps.store.readSend(`${record.wakeId}:final`, app.deps.now());
   });
