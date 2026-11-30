@@ -5,7 +5,7 @@ import { documentRequestLabel, excelCellIntent, EXCEL_CELLS_HEADER, hasPowerPoin
 import { journalLine } from "./journal.js";
 import { cleanText } from "./text.js";
 import type { TelegramMessage, WakeEvent } from "./types.js";
-import { DRIVE_SANDBOX_HEADER, driveSandboxIntent, naturalWorkspaceRequest, testWorkspaceIntent, workspaceAddress, type WorkspaceCommand } from "./workspace-language.js";
+import { DRIVE_SANDBOX_HEADER, driveSandboxIntent, naturalWorkspaceRequest, workspaceAddress, type WorkspaceCommand } from "./workspace-language.js";
 
 export const WORKSPACE_GITHUB_COMMAND = "naomi:workspace:github";
 export const WORKSPACE_READ_HEADER = "GitHub · чтение файла";
@@ -20,7 +20,7 @@ const USAGE = "Используй /github read репозиторий путь �
 
 export function reservedWorkspaceText(text: string): boolean {
   const clean = cleanText(text);
-  return testWorkspaceIntent(clean) || driveSandboxIntent(clean) || COMMAND.test(clean) || Boolean(workspaceAddress(clean).addressee && naturalWorkspaceRequest(clean));
+  return driveSandboxIntent(clean) || COMMAND.test(clean) || Boolean(workspaceAddress(clean).addressee && naturalWorkspaceRequest(clean));
 }
 
 export function workspaceHistoryText(text: string): boolean {
@@ -36,7 +36,6 @@ function privateExcelCellSource(parent: TelegramMessage): boolean {
 
 export function workspaceReplyLabel(parent: TelegramMessage, allowUnaddressedPowerPoint = false, allowUnaddressedPowerPointEdit = false): string | null {
   const text = parent.text ?? parent.caption ?? "";
-  if (testWorkspaceIntent(text)) return "Запрос на запуск тестов в рабочей среде";
   if (driveSandboxIntent(text)) return "Запрос к тестовой папке Google Drive";
   if (parent.from?.is_bot && text.startsWith(DRIVE_SANDBOX_HEADER + "\n")) return "Ответ по тестовой папке Google Drive";
   if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;

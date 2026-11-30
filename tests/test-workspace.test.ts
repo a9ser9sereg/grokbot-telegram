@@ -69,3 +69,9 @@ it("reports service failure without an attachment or model call", async () => {
     text: expect.stringContaining("Не получила отчёт"),
   });
 });
+
+it("leaves other assistants' normal conversation routing intact", async () => {
+  const app = createTestApp({ env: testEnv({ TELEGRAM_BOT_USERNAME: "other_bot" }) });
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: text.replace("Наоми", "@other_bot") }));
+  expect(app.calls.some(call => call.url.startsWith("https://grok.example/hook"))).toBe(true);
+});

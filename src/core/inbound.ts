@@ -139,7 +139,7 @@ async function handleClaimedUpdate(
   if (driveIntent && !driveSandboxAllowed(deps.config, message.chat.type, chatId, userId, workspaceAddress(ownText).addressee)) {
     return json(200, { ok: true });
   }
-  const testIntent = testWorkspaceIntent(cleanText(ownText));
+  const testIntent = Boolean(deps.config.testWorkspaceChatId) && testWorkspaceIntent(cleanText(ownText));
   if (testIntent && !testWorkspaceAllowed(deps, message.chat.type, chatId, userId, ownText)) {
     return json(200, { ok: true });
   }
