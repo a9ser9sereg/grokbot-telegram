@@ -1,5 +1,6 @@
 import type { AppDeps } from "./deps.js";
 import { readLimitedBytes } from "./http.js";
+import { journalEnabled } from "./journal.js";
 import { TEST_NAMES, TEST_SUITE } from "./test-workspace-protocol.js";
 import { workspaceAddress, longTestWorkspaceIntent, testWorkspaceIntent } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
@@ -14,7 +15,8 @@ export function testWorkspaceAllowed(
 ): boolean {
   const { config } = deps;
   const { addressee } = workspaceAddress(text);
-  return Boolean((long ? deps.runLongTestWorkspace : deps.runTestWorkspace) && config.openaiModel && config.testWorkspaceChatId === chatId &&
+  const enabled = long ? deps.runLongTestWorkspace && journalEnabled(deps) : deps.runTestWorkspace;
+  return Boolean(enabled && config.openaiModel && config.testWorkspaceChatId === chatId &&
     (type === "group" || type === "supergroup") && workspaceChat(config, type, chatId, userId) &&
     workspaceOwner(config, userId) && addressee &&
     ["наоми", "naomi", "@" + config.telegramBotUsername.toLowerCase()].includes(addressee) &&

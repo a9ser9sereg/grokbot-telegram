@@ -181,3 +181,11 @@ it("returns the report without repeating progress when the status receipt is amb
   expect(fetch.calls.filter(call => call.url.endsWith("/sendDocument"))).toHaveLength(1);
   expect(app.deps.enqueueJournal).toHaveBeenCalledTimes(1);
 });
+
+it("does not start a long test when the delivery journal is unconfigured", async () => {
+  const app = createTestApp({ env: { ...env, VAULT_GITHUB_TOKEN: "" } });
+  app.deps.runLongTestWorkspace = vi.fn(run);
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: longText }));
+  expect(app.deps.runLongTestWorkspace).not.toHaveBeenCalled();
+  expect(app.calls).toHaveLength(0);
+});
