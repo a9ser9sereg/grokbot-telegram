@@ -8,7 +8,7 @@ import { workspaceAddress } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
 
 export const POWERPOINT_DOCUMENT_COMMAND = "naomi:document:powerpoint";
-export const POWERPOINT_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+export { POWERPOINT_MIME } from "./document-request.js";
 const MAX_SLIDES = 8;
 const MAX_POINTS = 4;
 

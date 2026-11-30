@@ -1,7 +1,7 @@
 import { extractFiles } from "./files.js";
 import type { Config } from "./config.js";
 import type { AppDeps } from "./deps.js";
-import { documentRequestLabel, excelCellIntent, EXCEL_CELLS_HEADER, isExcelWorkbook } from "./document-request.js";
+import { documentRequestLabel, excelCellIntent, EXCEL_CELLS_HEADER, hasPowerPointEditSource, isExcelWorkbook } from "./document-request.js";
 import { journalLine } from "./journal.js";
 import { cleanText } from "./text.js";
 import type { TelegramMessage, WakeEvent } from "./types.js";
@@ -34,20 +34,22 @@ function privateExcelCellSource(parent: TelegramMessage): boolean {
     extractFiles(parent, Number.MAX_SAFE_INTEGER).some(file => file.kind === "document" && isExcelWorkbook(file.file_name, file.mime_type));
 }
 
-export function workspaceReplyLabel(parent: TelegramMessage, allowUnaddressedPowerPoint = false): string | null {
+export function workspaceReplyLabel(parent: TelegramMessage, allowUnaddressedPowerPoint = false, allowUnaddressedPowerPointEdit = false): string | null {
   const text = parent.text ?? parent.caption ?? "";
   if (parent.from?.is_bot && text.startsWith(WORKSPACE_READ_HEADER + "\n")) return WORKSPACE_READ_HEADER;
   if (parent.from?.is_bot && text.startsWith(EXCEL_CELLS_HEADER + "\n")) return EXCEL_CELLS_HEADER;
-  const document = documentRequestLabel(text, allowUnaddressedPowerPoint);
+  const document = documentRequestLabel(text, allowUnaddressedPowerPoint, {
+    allowUnaddressed: allowUnaddressedPowerPointEdit, hasSource: hasPowerPointEditSource(parent),
+  });
   if (document) return document;
   if (workspaceHistoryText(text) || (parent.chat?.type === "private" && naturalWorkspaceRequest(text))) return "Запрос к GitHub";
   return null;
 }
 
-export function sanitizeWorkspaceReply(message: TelegramMessage, keepExcelSource = false, allowUnaddressedPowerPoint = false): TelegramMessage {
+export function sanitizeWorkspaceReply(message: TelegramMessage, keepExcelSource = false, allowUnaddressedPowerPoint = false, allowUnaddressedPowerPointEdit = false): TelegramMessage {
   const parent = message.reply_to_message;
   if (!parent) return message;
-  const label = workspaceReplyLabel(parent, allowUnaddressedPowerPoint);
+  const label = workspaceReplyLabel(parent, allowUnaddressedPowerPoint, allowUnaddressedPowerPointEdit);
   if (!label) return message;
   return {
     ...message,
