@@ -1,6 +1,7 @@
 import { EXCEL_CELLS_HEADER } from "./document-request.js";
 import { displayString, excelCellsRequest, EXCEL_CELL_FILE_LIMIT, EXCEL_CELLS_COMMAND, readExcelCells } from "./excel-cells.js";
 import { answerDriveSandbox, driveSandboxActive, DRIVE_SANDBOX_COMMAND } from "./drive-sandbox.js";
+import { answerTestWorkspace, TEST_REPORT_NAME, TEST_WORKSPACE_COMMAND } from "./test-workspace.js";
 import type { AppDeps } from "./deps.js";
 import { journalEnabled, journalLine, writeDeliveredJournal, type JournalEntry } from "./journal.js";
 import { CONTEXT_MAX_AGE_SECONDS, scopeKey } from "./store.js";
@@ -51,6 +52,9 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   const driveWake = wake.command === DRIVE_SANDBOX_COMMAND;
   const drive = driveWake ? await answerDriveSandbox(deps, wake, () => wasReset(deps, wake)) : null;
   if (driveWake && !drive) return failed(0, "drive_sandbox_rejected");
+  const testWake = wake.command === TEST_WORKSPACE_COMMAND;
+  const test = testWake ? await answerTestWorkspace(deps, wake) : null;
+  if (testWake && !test) return failed(0, "test_workspace_rejected");
   const webSearch = wake.command === WEB_SEARCH_COMMAND ? await answerWebSearch(deps, wake) : null;
   const word = wake.command === WORD_DOCUMENT_COMMAND ? await answerWordDocument(deps, wake) : null;
   const excel = wake.command === EXCEL_DOCUMENT_COMMAND ? answerExcelDocument(deps, wake) : null;
@@ -66,7 +70,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   const powerpoint = powerpointWake ? await answerPowerPointDocument(deps, wake) : null;
   const edit = powerpointEditWake ? await answerPowerPointEdit(deps, wake) : null;
   if (powerpointEditWake && !edit) return failed(0, "powerpoint_edit_rejected");
-  const document = word ?? excel ?? powerpoint ?? edit;
+  const document = word ?? excel ?? powerpoint ?? edit ?? test;
   const cellQuery = excelCellsRequest(config, wake);
   if (wake.command === EXCEL_CELLS_COMMAND && !cellQuery) return failed(0, "excel_cells_rejected");
   let text: string;
@@ -203,7 +207,8 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   // Use the same reply-token validation, delivery claims and transcript writes as /send.
   // The request stays in-process. The OpenAI call never sees Telegram reply credentials.
   try {
-    const attachment = edit ? { filename: "naomi-presentation-edited.pptx", mime: POWERPOINT_MIME }
+    const attachment = test ? { filename: TEST_REPORT_NAME, mime: "text/plain" }
+      : edit ? { filename: "naomi-presentation-edited.pptx", mime: POWERPOINT_MIME }
       : powerpoint ? { filename: "naomi-presentation.pptx", mime: POWERPOINT_MIME }
       : excel ? { filename: "naomi-workbook.xlsx", mime: EXCEL_MIME }
       : { filename: "naomi-document.docx", mime: WORD_MIME };

@@ -15,6 +15,7 @@ export interface AppDeps {
   typing: TypingController;
   telegram: TelegramClient;
   fetchImpl: typeof fetch;
+  runTestWorkspace?: () => Promise<Response>;
   enqueueOpenAI?: (wake: WakeEvent) => Promise<void>;
   enqueueJournal?: (entry: JournalEntry) => Promise<void>;
   waitUntil: (promise: Promise<unknown>) => void;
@@ -30,6 +31,7 @@ export interface BuildDepsOptions {
   typing?: TypingController;
   typingMode?: "interval" | "once";
   fetchImpl?: typeof fetch;
+  runTestWorkspace?: () => Promise<Response>;
   enqueueOpenAI?: (wake: WakeEvent) => Promise<void>;
   enqueueJournal?: (entry: JournalEntry) => Promise<void>;
   waitUntil?: (promise: Promise<unknown>) => void;
@@ -72,6 +74,7 @@ export function buildDeps(options: BuildDepsOptions): AppDeps {
     typing,
     telegram,
     fetchImpl,
+    runTestWorkspace: options.runTestWorkspace,
     enqueueOpenAI: options.enqueueOpenAI,
     enqueueJournal: options.enqueueJournal,
     waitUntil: options.waitUntil ?? ((promise) => {

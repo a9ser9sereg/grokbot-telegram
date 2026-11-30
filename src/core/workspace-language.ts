@@ -31,6 +31,10 @@ export function workspaceAddress(text: string): { addressee: string | null; body
   return { addressee: match?.[1]?.toLowerCase() ?? null, body: text.slice(match?.[0].length ?? 0) };
 }
 
+export function testWorkspaceIntent(text: string): boolean {
+  return /^запусти тесты в отдельной рабочей среде(?: и пришли отч[её]т)?[.!]?$/iu.test(workspaceAddress(text).body);
+}
+
 export const DRIVE_SANDBOX_HEADER = "Google Drive · тестовая папка";
 
 export function driveSandboxIntent(text: string): boolean {

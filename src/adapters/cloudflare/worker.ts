@@ -17,6 +17,7 @@ export interface CfEnv extends Record<string, unknown> {
   CHAT_SESSION?: DoNamespace;
   /** Shared transcript. Not the SHARED_TRANSCRIPT env flag. See wrangler.toml. */
   TRANSCRIPT?: DoNamespace;
+  TEST_WORKSPACE?: { fetch(request: Request): Promise<Response> };
   OPENAI_QUEUE?: { send(work: QueueWork): Promise<void> };
 }
 
@@ -50,16 +51,19 @@ export async function handleCloudflare(request: Request, env: CfEnv, ctx: CfCont
 function cloudflareDeps(env: CfEnv, waitUntil: CfContext["waitUntil"], session: DoNamespace): AppDeps {
   const backend = createDurableBackend(session);
   const queue = env.OPENAI_QUEUE;
+  const runner = env.TEST_WORKSPACE;
   const deps = buildDeps({
     env: stringEnv(env),
     store: backend.store,
     typing: backend.typing,
     transcript: env.TRANSCRIPT ? createDurableTranscript(env.TRANSCRIPT) : null,
     waitUntil,
+    runTestWorkspace: runner ? () => runner.fetch(new Request("https://test-workspace.internal/run", { method: "POST" })) : undefined,
     enqueueOpenAI: queue ? wake => queue.send(wake) : undefined,
     enqueueJournal: queue ? journal => queue.send({ journal }) : undefined,
   });
   noteMissingTranscript(deps, env);
+  if (deps.config.testWorkspaceChatId && !runner) deps.config.problems.push("TEST_WORKSPACE");
   if (deps.config.openaiModel && !queue) deps.config.problems.push("OPENAI_QUEUE");
   return deps;
 }
