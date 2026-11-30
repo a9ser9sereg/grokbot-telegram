@@ -1,7 +1,8 @@
 import { EXCEL_CELLS_HEADER } from "./document-request.js";
 import { displayString, excelCellsRequest, EXCEL_CELL_FILE_LIMIT, EXCEL_CELLS_COMMAND, readExcelCells } from "./excel-cells.js";
 import { answerDriveSandbox, driveSandboxActive, DRIVE_SANDBOX_COMMAND } from "./drive-sandbox.js";
-import { answerTestWorkspace, TEST_REPORT_NAME, TEST_WORKSPACE_COMMAND } from "./test-workspace.js";
+import { answerTestWorkspace, LONG_TEST_WORKSPACE_COMMAND, TEST_REPORT_NAME, TEST_WORKSPACE_COMMAND,
+  testWorkspaceWakeAllowed } from "./test-workspace.js";
 import type { AppDeps } from "./deps.js";
 import { journalEnabled, journalLine, writeDeliveredJournal, type JournalEntry } from "./journal.js";
 import { CONTEXT_MAX_AGE_SECONDS, scopeKey } from "./store.js";
@@ -52,8 +53,24 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
   const driveWake = wake.command === DRIVE_SANDBOX_COMMAND;
   const drive = driveWake ? await answerDriveSandbox(deps, wake, () => wasReset(deps, wake)) : null;
   if (driveWake && !drive) return failed(0, "drive_sandbox_rejected");
-  const testWake = wake.command === TEST_WORKSPACE_COMMAND;
-  const test = testWake ? await answerTestWorkspace(deps, wake) : null;
+  const longTest = wake.command === LONG_TEST_WORKSPACE_COMMAND;
+  const testWake = longTest || wake.command === TEST_WORKSPACE_COMMAND;
+  if (testWake && !testWorkspaceWakeAllowed(deps, wake, longTest)) return failed(0, "test_workspace_rejected");
+  if (longTest) {
+    const progress = await sendWakeText(deps, wake, "Начинаю длительную проверку. Пришлю отчёт, когда она завершится.", {
+      final: false, idempotency_key: "long-test-progress",
+    });
+    if (!progress.ok) {
+      const result = await progress.json() as { error?: string; ambiguous?: boolean };
+      if (result.error === "wake_closed" || await wasReset(deps, wake)) return await finishReset(deps, wake);
+      // Telegram may have shown the status despite a lost response. Keep the
+      // promise to send a report and let the progress key prevent a duplicate.
+      if (!result.ambiguous) return failed(progress.status, "test_workspace_progress_failed");
+    }
+    if (await wasReset(deps, wake)) return await finishReset(deps, wake);
+    if (!testWorkspaceWakeAllowed(deps, wake, true)) return failed(0, "test_workspace_rejected");
+  }
+  const test = testWake ? await answerTestWorkspace(deps, longTest) : null;
   if (testWake && !test) return failed(0, "test_workspace_rejected");
   const webSearch = wake.command === WEB_SEARCH_COMMAND ? await answerWebSearch(deps, wake) : null;
   const word = wake.command === WORD_DOCUMENT_COMMAND ? await answerWordDocument(deps, wake) : null;
@@ -204,17 +221,7 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
       : { filename: "naomi-document.docx", mime: WORD_MIME };
     const sent = document?.file ? await sendGeneratedFile(deps, wake, document.file, text,
       attachment)
-      : await handleSend(new Request(wake.reply.send_url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${wake.reply.token}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        chat_id: wake.reply.chat_id,
-        message_thread_id: wake.reply.message_thread_id,
-        reply_to_message_id: wake.message.message_id,
-        text,
-        final: true,
-      }),
-    }), deps, workspace ? { transcriptText: "Обработала команду GitHub." } :
+      : await sendWakeText(deps, wake, text, { final: true }, workspace ? { transcriptText: "Обработала команду GitHub." } :
       drive ? { transcriptText: "Обработала запрос к тестовой папке Google Drive.", active: () => driveSandboxActive(deps, wake) } :
       cellQuery ? { transcriptText: journal?.summary ?? "Обработала запрос по ячейкам Excel." } : undefined);
     const result = await sent.json() as { ambiguous?: boolean; error?: string; sent_parts?: number };
@@ -253,6 +260,23 @@ async function answerPowerPointEdit(deps: AppDeps, wake: WakeEvent) {
     request, file, reply: "Внесла правку в копию презентации. Исходный файл сохранён.",
     summary: "Внесла указанную правку и отправила отдельную копию PowerPoint.",
   };
+}
+
+function sendWakeText(
+  deps: AppDeps, wake: WakeEvent, text: string, options: { final: boolean; idempotency_key?: string },
+  metadata?: Parameters<typeof handleSend>[2],
+): Promise<Response> {
+  return handleSend(new Request(wake.reply.send_url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${wake.reply.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      chat_id: wake.reply.chat_id,
+      message_thread_id: wake.reply.message_thread_id,
+      reply_to_message_id: wake.message.message_id,
+      text,
+      ...options,
+    }),
+  }), deps, metadata);
 }
 
 function sendGeneratedFile(

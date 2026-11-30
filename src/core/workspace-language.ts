@@ -35,6 +35,10 @@ export function testWorkspaceIntent(text: string): boolean {
   return /^запусти тесты в отдельной рабочей среде(?: и пришли отч[её]т)?[.!]?$/iu.test(workspaceAddress(text).body);
 }
 
+export function longTestWorkspaceIntent(text: string): boolean {
+  return /^запусти длительную проверку в отдельной рабочей среде(?: и пришли отч[её]т)?[.!]?$/iu.test(workspaceAddress(text).body);
+}
+
 export const DRIVE_SANDBOX_HEADER = "Google Drive · тестовая папка";
 
 export function driveSandboxIntent(text: string): boolean {
