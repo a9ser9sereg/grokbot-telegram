@@ -1,27 +1,36 @@
 import type { AppDeps } from "./deps.js";
 import { readLimitedBytes } from "./http.js";
 import { TEST_NAMES, TEST_SUITE } from "./test-workspace-protocol.js";
-import { workspaceAddress, testWorkspaceIntent } from "./workspace-language.js";
+import { workspaceAddress, longTestWorkspaceIntent, testWorkspaceIntent } from "./workspace-language.js";
 import { workspaceChat, workspaceOwner } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
 
 export const TEST_WORKSPACE_COMMAND = "naomi:test:workspace";
+export const LONG_TEST_WORKSPACE_COMMAND = "naomi:test:workspace:long";
 export const TEST_REPORT_NAME = "naomi-test-report.txt";
 
-export function testWorkspaceAllowed(deps: AppDeps, type: string, chatId: string, userId: string | null, text: string): boolean {
+export function testWorkspaceAllowed(
+  deps: AppDeps, type: string, chatId: string, userId: string | null, text: string, long: boolean,
+): boolean {
   const { config } = deps;
   const { addressee } = workspaceAddress(text);
-  return Boolean(deps.runTestWorkspace && config.openaiModel && config.testWorkspaceChatId === chatId &&
+  return Boolean((long ? deps.runLongTestWorkspace : deps.runTestWorkspace) && config.openaiModel && config.testWorkspaceChatId === chatId &&
     (type === "group" || type === "supergroup") && workspaceChat(config, type, chatId, userId) &&
     workspaceOwner(config, userId) && addressee &&
-    ["наоми", "naomi", "@" + config.telegramBotUsername.toLowerCase()].includes(addressee) && testWorkspaceIntent(text));
+    ["наоми", "naomi", "@" + config.telegramBotUsername.toLowerCase()].includes(addressee) &&
+    (long ? longTestWorkspaceIntent(text) : testWorkspaceIntent(text)));
 }
 
-export async function answerTestWorkspace(deps: AppDeps, wake: WakeEvent) {
-  const run = deps.runTestWorkspace;
-  if (!run || !testWorkspaceAllowed(deps, wake.chat.type, wake.chat.id, wake.from?.id ?? null, wake.message.text) ||
-      wake.batch || wake.message.forward_origin || !(Date.parse(wake.reply.expires_at) > deps.now())) return null;
-  const request = "Запустить тесты в отдельной рабочей среде Наоми.";
+export function testWorkspaceWakeAllowed(deps: AppDeps, wake: WakeEvent, long: boolean): boolean {
+  return !wake.batch && !wake.message.forward_origin && Date.parse(wake.reply.expires_at) > deps.now() &&
+    testWorkspaceAllowed(deps, wake.chat.type, wake.chat.id, wake.from?.id ?? null, wake.message.text, long);
+}
+
+export async function answerTestWorkspace(deps: AppDeps, long: boolean) {
+  const run = long ? deps.runLongTestWorkspace : deps.runTestWorkspace;
+  if (!run) return null;
+  const request = long ? "Запустить длительную проверку в отдельной рабочей среде Наоми."
+    : "Запустить тесты в отдельной рабочей среде Наоми.";
   const unavailable = { request, summary: "Не получила отчёт из отдельной рабочей среды.",
     reply: "Не получила отчёт из тестовой среды. Попробуй запустить тесты ещё раз.", file: undefined };
   try {

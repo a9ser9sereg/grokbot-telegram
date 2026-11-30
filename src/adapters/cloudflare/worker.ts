@@ -3,6 +3,7 @@ import { handleHealth, handleRequest } from "../../core/handler.js";
 import { finishForward } from "../../core/inbound.js";
 import { writeDeliveredJournal, type JournalEntry } from "../../core/journal.js";
 import { answerWithOpenAI } from "../../core/openai.js";
+import { LONG_TEST_WORKSPACE_COMMAND } from "../../core/test-workspace.js";
 import type { WakeEvent } from "../../core/types.js";
 import { json } from "../../core/http.js";
 import { createDurableBackend, type DoNamespace } from "./backend.js";
@@ -18,6 +19,7 @@ export interface CfEnv extends Record<string, unknown> {
   /** Shared transcript. Not the SHARED_TRANSCRIPT env flag. See wrangler.toml. */
   TRANSCRIPT?: DoNamespace;
   TEST_WORKSPACE?: { fetch(request: Request): Promise<Response> };
+  LONG_TASK_QUEUE?: { send(work: WakeEvent): Promise<void> };
   OPENAI_QUEUE?: { send(work: QueueWork): Promise<void> };
 }
 
@@ -52,6 +54,7 @@ function cloudflareDeps(env: CfEnv, waitUntil: CfContext["waitUntil"], session: 
   const backend = createDurableBackend(session);
   const queue = env.OPENAI_QUEUE;
   const runner = env.TEST_WORKSPACE;
+  const longTasks = env.LONG_TASK_QUEUE;
   const deps = buildDeps({
     env: stringEnv(env),
     store: backend.store,
@@ -59,7 +62,12 @@ function cloudflareDeps(env: CfEnv, waitUntil: CfContext["waitUntil"], session: 
     transcript: env.TRANSCRIPT ? createDurableTranscript(env.TRANSCRIPT) : null,
     waitUntil,
     runTestWorkspace: runner ? () => runner.fetch(new Request("https://test-workspace.internal/run", { method: "POST" })) : undefined,
-    enqueueOpenAI: queue ? wake => queue.send(wake) : undefined,
+    runLongTestWorkspace: runner && longTasks
+      ? () => runner.fetch(new Request("https://test-workspace.internal/run-long", { method: "POST" }))
+      : undefined,
+    enqueueOpenAI: queue ? wake => wake.command === LONG_TEST_WORKSPACE_COMMAND && longTasks
+      ? longTasks.send(wake)
+      : queue.send(wake) : undefined,
     enqueueJournal: queue ? journal => queue.send({ journal }) : undefined,
   });
   noteMissingTranscript(deps, env);

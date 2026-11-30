@@ -92,3 +92,76 @@ it("does not queue a report summary when Telegram rejects the attachment", async
   expect(fetch.calls.some(call => call.url.endsWith("/sendDocument"))).toBe(true);
   expect(journal).not.toHaveBeenCalled();
 });
+
+const longText = "Наоми, запусти длительную проверку в отдельной рабочей среде и пришли отчёт.";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(settle => { resolve = settle; });
+  return { promise, resolve };
+}
+
+it("delivers progress before running and journals only after the final Telegram receipt", async () => {
+  const ready = deferred<void>();
+  const running = deferred<void>();
+  const upload = deferred<void>();
+  const uploading = deferred<FormData>();
+  const fetch = createFetchMock(async call => {
+    if (!call.url.endsWith("/sendDocument")) return defaultResponse(call, 1);
+    uploading.resolve(call.body as FormData);
+    await upload.promise;
+    return Response.json({ ok: true, result: { message_id: 231 } });
+  });
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  const journal = vi.fn(async (_entry: JournalEntry) => {});
+  app.deps.enqueueJournal = journal;
+  app.deps.runLongTestWorkspace = vi.fn(async () => {
+    running.resolve();
+    await ready.promise;
+    return run();
+  });
+  const pending = postUpdate(app.deps, app.tasks, groupUpdate({ text: longText, threadId: 13 }));
+  try {
+    await Promise.race([running.promise, pending.then(() => { throw new Error("No long run"); })]);
+    const progress = fetch.calls.filter(call => call.url.endsWith("/sendMessage"));
+    expect(progress).toHaveLength(1);
+    expect(progress[0]!.body).toMatchObject({
+      chat_id: "-500", message_thread_id: 13, reply_parameters: { message_id: 31 },
+      text: expect.stringContaining("Начинаю длительную проверку"),
+    });
+    expect(fetch.calls.some(call => call.url.endsWith("/sendDocument"))).toBe(false);
+    expect(journal).not.toHaveBeenCalled();
+
+    ready.resolve();
+    const form = await Promise.race([uploading.promise, pending.then(() => { throw new Error("No report"); })]);
+    expect(form.get("chat_id")).toBe("-500");
+    expect(form.get("message_thread_id")).toBe("13");
+    expect(form.get("reply_parameters")).toContain('"message_id":31');
+    expect(journal).not.toHaveBeenCalled();
+    upload.resolve();
+    await pending;
+
+    const file = form.get("document") as File;
+    expect(file.name).toBe(TEST_REPORT_NAME);
+    const report = await file.text();
+    expect(report.match(/^PASS /gm)).toHaveLength(3);
+    expect(journal).toHaveBeenCalledTimes(1);
+    const entry = journal.mock.calls[0]![0];
+    expect(report).toContain(entry.summary);
+    expect(await app.deps.store.readSend(`${entry.wakeId}:final`, app.deps.now())).toMatchObject({
+      state: "sent", message_ids: [231],
+    });
+  } finally {
+    ready.resolve();
+    upload.resolve();
+    await pending;
+  }
+});
+
+it("does not route a disabled long test to the short runner or the model", async () => {
+  const app = createTestApp({ env });
+  app.deps.runTestWorkspace = vi.fn(run);
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: longText }));
+  expect(app.deps.runTestWorkspace).not.toHaveBeenCalled();
+  expect(app.calls).toHaveLength(0);
+});
