@@ -10,7 +10,7 @@ export interface DriveSandboxConfig {
   sourceId: string;
   copyId: string;
   chatId: string;
-  serviceAccount: string;
+  serviceAccount: { email: string; key: string; keyId?: string };
 }
 
 export interface Config {
@@ -237,6 +237,21 @@ export function normalizeUsername(raw: string): string {
   return raw.trim().replace(/^@/, "");
 }
 
+function readDriveServiceAccount(value: string): DriveSandboxConfig["serviceAccount"] | null {
+  try {
+    const account = JSON.parse(value) as {
+      type?: string; client_email?: string; private_key?: string; private_key_id?: string;
+    } | null;
+    if (account?.type !== "service_account" || typeof account.client_email !== "string" ||
+        !/^[\w.-]+@[\w.-]+\.iam\.gserviceaccount\.com$/u.test(account.client_email) ||
+        typeof account.private_key !== "string") return null;
+    const pem = /^-----BEGIN PRIVATE KEY-----\s+([A-Za-z0-9+/=\s]+?)\s+-----END PRIVATE KEY-----$/u.exec(account.private_key.trim());
+    return pem?.[1] ? { email: account.client_email, key: pem[1].replace(/\s+/gu, ""), keyId: account.private_key_id } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadConfig(env: EnvSource): Config {
   const username = normalizeUsername(readString(env, "TELEGRAM_BOT_USERNAME"));
   const token = readString(env, "TELEGRAM_BOT_TOKEN");
@@ -300,7 +315,7 @@ export function loadConfig(env: EnvSource): Config {
     const sourceId = readString(env, "NAOMI_DRIVE_SOURCE_ID");
     const copyId = readString(env, "NAOMI_DRIVE_COPY_ID");
     const chatId = readString(env, "NAOMI_DRIVE_CHAT_ID");
-    const serviceAccount = readString(env, "NAOMI_DRIVE_SERVICE_ACCOUNT");
+    const serviceAccount = readDriveServiceAccount(readString(env, "NAOMI_DRIVE_SERVICE_ACCOUNT"));
     const ids = [folderId, sourceId, copyId];
     if (openaiModel && wakeOnAnyFrom.size === 1 && /^-\d+$/.test(chatId) && allowlistChatIds.has(chatId) &&
         serviceAccount && /^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(vaultRepo) && vaultToken && ids.every(id => /^[\w-]{10,120}$/.test(id)) && new Set(ids).size === ids.length) {

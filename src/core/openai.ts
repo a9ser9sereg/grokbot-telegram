@@ -1,6 +1,6 @@
 import { EXCEL_CELLS_HEADER } from "./document-request.js";
 import { displayString, excelCellsRequest, EXCEL_CELL_FILE_LIMIT, EXCEL_CELLS_COMMAND, readExcelCells } from "./excel-cells.js";
-import { answerDriveSandbox, DRIVE_SANDBOX_COMMAND } from "./drive-sandbox.js";
+import { answerDriveSandbox, driveSandboxActive, DRIVE_SANDBOX_COMMAND } from "./drive-sandbox.js";
 import type { AppDeps } from "./deps.js";
 import { journalEnabled, journalLine, writeDeliveredJournal, type JournalEntry } from "./journal.js";
 import { CONTEXT_MAX_AGE_SECONDS, scopeKey } from "./store.js";
@@ -195,6 +195,10 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
     }
   }
   if (await wasReset(deps, wake)) return await finishReset(deps, wake);
+
+  if (driveWake && !driveSandboxActive(deps, wake)) {
+    return { ok: true, status: 200, reason: "drive_sandbox_expired", ambiguous: false };
+  }
 
   // Use the same reply-token validation, delivery claims and transcript writes as /send.
   // The request stays in-process. The OpenAI call never sees Telegram reply credentials.

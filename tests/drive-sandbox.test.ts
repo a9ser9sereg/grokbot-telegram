@@ -32,7 +32,7 @@ const env = {
 };
 
 function sandbox(options: { copyParent?: string; sourceWritable?: boolean; conflict?: boolean; mutatedSource?: boolean;
-  disable?: boolean; failDelivery?: boolean; noJournal?: boolean; folderWritable?: boolean; expireOnRead?: boolean } = {}) {
+  disable?: boolean; failDelivery?: boolean; noJournal?: boolean; folderWritable?: boolean; expireOnRead?: boolean; hasSuggestion?: boolean; hasHeaders?: boolean; invalidKey?: boolean } = {}) {
   let copyText = sourceText;
   let sourceChecks = 0;
   let journal = "";
@@ -84,9 +84,15 @@ function sandbox(options: { copyParent?: string; sourceWritable?: boolean; confl
         documentId: id, ...(id === copyId ? { revisionId: "copy-revision" } : {}),
         tabs: [{
           tabProperties: { tabId: "t.0" },
-          documentTab: { body: { content: [{ sectionBreak: {} }, {
-            paragraph: { elements: [{ textRun: { content: id === copyId ? copyText : sourceText } }] },
-          }] } },
+          documentTab: {
+            ...(options.hasHeaders ? { headers: { header1: { content: [] } } } : {}),
+            body: { content: [{ sectionBreak: {} }, {
+              paragraph: { elements: [{ textRun: {
+                content: id === copyId ? copyText : sourceText,
+                ...(options.hasSuggestion && id === copyId ? { suggestedInsertionIds: ["suggestion"] } : {}),
+              } }] },
+            }] },
+          },
         }],
       });
     }
@@ -110,8 +116,10 @@ function sandbox(options: { copyParent?: string; sourceWritable?: boolean; confl
   const app = createTestApp({ env: testEnv({
     ...env, ...(options.disable ? { NAOMI_DRIVE_ENABLED: "false" } : {}),
     ...(options.noJournal ? { VAULT_GITHUB_TOKEN: "" } : {}),
+    ...(options.invalidKey ? { NAOMI_DRIVE_SERVICE_ACCOUNT: "{}" } : {}),
   }), fetchImpl: mock.fetchImpl, now: () => now });
-  return { ...app, calls: mock.calls, copy: () => copyText, journal: () => journal };
+  return { ...app, calls: mock.calls, copy: () => copyText, journal: () => journal,
+    advance: (milliseconds: number) => { now += milliseconds; } };
 }
 
 it("reads and edits through the webhook, returns Drive links, and journals only delivered summaries", async () => {
@@ -154,7 +162,7 @@ it.each([
 
 it.each([
   { copyParent: "other-parent" }, { sourceWritable: true }, { mutatedSource: true },
-  { disable: true }, { noJournal: true }, { folderWritable: true },
+  { disable: true }, { noJournal: true }, { folderWritable: true }, { hasSuggestion: true }, { hasHeaders: true }, { invalidKey: true },
 ])(
   "fails closed when configuration, rights or file state do not match the sandbox", async options => {
     const app = sandbox(options);
@@ -180,6 +188,23 @@ it("keeps the source body out of a reply if the request expires during the Drive
   message.message!.date = NOW / 1000 - 1799;
   await postUpdate(app.deps, app.tasks, message);
   expect(app.calls.some(call => call.url.startsWith("https://docs.googleapis.com/"))).toBe(true);
+  expect(JSON.stringify(app.calls.filter(call => call.url.endsWith("/sendMessage")))).not.toContain("янтарный");
+  expect(app.journal()).toBe("");
+});
+
+it.each([read, edit])("rechecks expiry after the last durable-store wait", async text => {
+  const app = sandbox();
+  const message = groupUpdate({ text });
+  message.message!.date = NOW / 1000 - 1799;
+  const isWakeClosed = app.deps.store.isWakeClosed.bind(app.deps.store);
+  let checks = 0;
+  app.deps.store.isWakeClosed = async (...args) => {
+    if (++checks === 2) app.advance(2000);
+    return isWakeClosed(...args);
+  };
+  await postUpdate(app.deps, app.tasks, message);
+  expect(app.calls.some(call => call.url.startsWith("https://docs.googleapis.com/"))).toBe(true);
+  expect(app.calls.some(call => call.url.includes(":batchUpdate"))).toBe(false);
   expect(JSON.stringify(app.calls.filter(call => call.url.endsWith("/sendMessage")))).not.toContain("янтарный");
   expect(app.journal()).toBe("");
 });

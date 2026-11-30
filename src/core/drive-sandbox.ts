@@ -22,7 +22,6 @@ const encoder = new TextEncoder();
 
 type Command = { op: "read" } | { op: "edit"; before: string; after: string };
 type Exchange = { reply: string; request: string; summary: string };
-type ServiceAccountKey = { type?: string; client_email?: string; private_key?: string; private_key_id?: string };
 type FileMetadata = {
   id?: string;
   mimeType?: string;
@@ -35,9 +34,7 @@ type FileMetadata = {
 type StructuralElement = {
   sectionBreak?: object;
   paragraph?: { elements?: Array<{
-    textRun?: { content?: string };
-    suggestedInsertionIds?: string[];
-    suggestedDeletionIds?: string[];
+    textRun?: { content?: string; suggestedInsertionIds?: string[]; suggestedDeletionIds?: string[] };
   }> };
 };
 type DocumentBody = {
@@ -46,7 +43,12 @@ type DocumentBody = {
   tabs?: Array<{
     tabProperties?: { tabId?: string };
     childTabs?: object[];
-    documentTab?: { body?: { content?: StructuralElement[] } };
+    documentTab?: {
+      body?: { content?: StructuralElement[] };
+      headers?: Record<string, unknown>;
+      footers?: Record<string, unknown>;
+      footnotes?: Record<string, unknown>;
+    };
   }>;
 };
 
@@ -83,18 +85,14 @@ async function requestJson<T>(fetchImpl: typeof fetch, url: string, init: Reques
 }
 
 async function accessToken(deps: AppDeps, cfg: DriveSandboxConfig): Promise<string> {
-  const account = JSON.parse(cfg.serviceAccount) as ServiceAccountKey;
-  const pem = /^-----BEGIN PRIVATE KEY-----\s+([\s\S]+?)\s+-----END PRIVATE KEY-----$/u.exec(account?.private_key?.trim() ?? "");
-  if (account?.type !== "service_account" || !/^[\w.-]+@[\w.-]+\.iam\.gserviceaccount\.com$/u.test(account.client_email ?? "") || !pem) {
-    throw new Error("invalid_service_account");
-  }
+  const account = cfg.serviceAccount;
   const algorithm = "RSASSA-PKCS1-v1_5";
-  const key = await crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(pem[1]!.replace(/\s+/gu, "")), ch => ch.charCodeAt(0)),
+  const key = await crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(account.key), ch => ch.charCodeAt(0)),
     { name: algorithm, hash: "SHA-256" }, false, ["sign"]);
   const encode = (value: object) => bytesToBase64Url(encoder.encode(JSON.stringify(value)));
   const now = Math.floor(deps.now() / 1000);
-  const unsigned = encode({ alg: "RS256", typ: "JWT", kid: account.private_key_id }) + "." +
-    encode({ iss: account.client_email, scope: SCOPES, aud: TOKEN_URL, iat: now, exp: now + 300 });
+  const unsigned = encode({ alg: "RS256", typ: "JWT", kid: account.keyId }) + "." +
+    encode({ iss: account.email, scope: SCOPES, aud: TOKEN_URL, iat: now, exp: now + 300 });
   const signature = await crypto.subtle.sign(algorithm, key, encoder.encode(unsigned));
   const token = await requestJson<{ access_token?: string }>(deps.fetchImpl, TOKEN_URL, {
     method: "POST",
@@ -140,15 +138,19 @@ async function metadata(fetchImpl: typeof fetch, headers: RequestInit["headers"]
 }
 
 function tabText(tab: NonNullable<DocumentBody["tabs"]>[number]): string {
-  const elements = tab.documentTab?.body?.content;
-  if (!elements?.length) throw new Error("empty_document");
+  const content = tab.documentTab;
+  const elements = content?.body?.content;
+  if (!content || !elements?.length || [content.headers, content.footers, content.footnotes].some(items => Object.keys(items ?? {}).length)) {
+    throw new Error("unsupported_document");
+  }
   let result = "";
   for (const [index, element] of elements.entries()) {
     if (index === 0 && element.sectionBreak) continue;
     if (!element.paragraph?.elements?.length) throw new Error("unsupported_document");
     for (const part of element.paragraph.elements) {
-      const text = part.textRun?.content;
-      if (typeof text !== "string" || part.suggestedInsertionIds?.length || part.suggestedDeletionIds?.length) {
+      const run = part.textRun;
+      const text = run?.content;
+      if (!run || typeof text !== "string" || run.suggestedInsertionIds?.length || run.suggestedDeletionIds?.length) {
         throw new Error("unsupported_document");
       }
       result += text;
@@ -162,7 +164,7 @@ function tabText(tab: NonNullable<DocumentBody["tabs"]>[number]): string {
 async function document(fetchImpl: typeof fetch, headers: RequestInit["headers"], id: string) {
   const query = new URLSearchParams({
     includeTabsContent: "true",
-    fields: "documentId,revisionId,tabs(tabProperties(tabId),childTabs(tabProperties),documentTab(body(content)))",
+    fields: "documentId,revisionId,tabs(tabProperties(tabId),childTabs(tabProperties),documentTab(body(content),headers,footers,footnotes))",
   });
   const doc = await requestJson<DocumentBody>(fetchImpl, DOCS_URL + id + "?" + query, { headers });
   const tab = doc.tabs?.[0];
@@ -173,17 +175,18 @@ async function document(fetchImpl: typeof fetch, headers: RequestInit["headers"]
   return { text: tabText(tab), revision: doc.revisionId, tabId };
 }
 
+export function driveSandboxActive(deps: AppDeps, wake: WakeEvent): boolean {
+  const now = deps.now();
+  const age = now - (wake.message.date ?? 0) * 1000;
+  return age >= -60_000 && age < deps.config.replyTokenTtlSeconds * 1000 && Date.parse(wake.reply.expires_at) > now;
+}
+
 export async function answerDriveSandbox(deps: AppDeps, wake: WakeEvent, wasReset: () => Promise<boolean>): Promise<Exchange | null> {
   const { config, fetchImpl } = deps;
   const cfg = config.driveSandbox;
   const { addressee, body } = workspaceAddress(wake.message.text);
-  const active = () => {
-    const now = deps.now();
-    const age = now - (wake.message.date ?? 0) * 1000;
-    return age >= -60_000 && age < config.replyTokenTtlSeconds * 1000 && Date.parse(wake.reply.expires_at) > now;
-  };
   if (!cfg || wake.command !== DRIVE_SANDBOX_COMMAND || wake.edited || wake.batch || wake.from?.is_bot ||
-      wake.message.forward_origin || !active() ||
+      wake.message.forward_origin || !driveSandboxActive(deps, wake) ||
       !driveSandboxAllowed(config, wake.chat.type, wake.chat.id, wake.from?.id, addressee)) return null;
   const command = parseCommand(body);
   if (!command) {
@@ -203,7 +206,7 @@ export async function answerDriveSandbox(deps: AppDeps, wake: WakeEvent, wasRese
     ]);
     const original = await document(fetchImpl, headers, source.id);
     if (command.op === "read") {
-      if ((await metadata(fetchImpl, headers, cfg, false)).version !== source.version || !active()) return null;
+      if ((await metadata(fetchImpl, headers, cfg, false)).version !== source.version || !driveSandboxActive(deps, wake)) return null;
       return reply(original.text.trimEnd() + "\n\n" + source.link, "Прочитала исходник из тестовой папки Google Drive.");
     }
 
@@ -224,7 +227,7 @@ export async function answerDriveSandbox(deps: AppDeps, wake: WakeEvent, wasRese
       metadata(fetchImpl, headers, cfg, false), metadata(fetchImpl, headers, cfg, true),
     ]);
     if (currentSource.version !== source.version || currentCopy.version !== copied.version ||
-        await wasReset() || !active() || await deps.store.isWakeClosed(wake.reply.wake_id, deps.now())) {
+        await deps.store.isWakeClosed(wake.reply.wake_id, deps.now()) || await wasReset() || !driveSandboxActive(deps, wake)) {
       throw new Error("drive_state_changed");
     }
     if (alreadyEdited) return success();
@@ -241,7 +244,7 @@ export async function answerDriveSandbox(deps: AppDeps, wake: WakeEvent, wasRese
       });
     if (update.replies?.length !== 1 || update.replies[0]?.replaceAllText?.occurrencesChanged !== 1 ||
         (await document(fetchImpl, headers, copied.id)).text !== expected) throw new Error("drive_edit_unverified");
-    return active() ? success() : null;
+    return driveSandboxActive(deps, wake) ? success() : null;
   } catch {
     return reply("Не смогла подтвердить операцию. Проверь доступ и текущее состояние тестовых документов в Drive.",
       "Операция с тестовой папкой Google Drive не подтверждена.");
