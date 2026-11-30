@@ -1,6 +1,5 @@
-import { Inflate } from "fflate";
-import { SaxesParser, type SaxesTagNS } from "saxes";
 import { excelCellIntent, isExcelWorkbook } from "./document-request.js";
+import { attr, children, OFFICE, openArchive, PACKAGE, parseXml, relation, relationPath, targetPart, type Xml } from "./ooxml.js";
 import type { Config } from "./config.js";
 import type { WakeEvent, WakeFile } from "./types.js";
 import { workspaceAddress } from "./workspace-language.js";
@@ -9,21 +8,14 @@ import { workspaceChat, workspaceOwner } from "./workspace.js";
 export const EXCEL_CELLS_COMMAND = "naomi:cells:excel";
 export const EXCEL_CELL_FILE_LIMIT = 4 * 1024 * 1024;
 const MAX_XML_BYTES = 4 * 1024 * 1024;
-const MAX_XML_NODES = 65_000;
 const MAX_CELLS = 10;
-const OFFICE = [
-  "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-  "http://purl.oclc.org/ooxml/officeDocument/relationships",
-];
 const SHEET = ["http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main"];
-const PACKAGE = ["http://schemas.openxmlformats.org/package/2006/relationships", "http://purl.oclc.org/ooxml/package/relationships"];
 const CELL = /^(\$?[a-z]{1,3})\$?([1-9]\d{0,6})$/iu;
 const PARAMETERS = /^\s+([^\r\n«»"!?]+?)(?:\s+(?:на\s+листе|листа)\s+(?:«([^»\r\n]{1,31})»|"([^"\r\n]{1,31})"))?\s*[.?!]?$/iu;
 
 type Coordinates = { addresses: string[]; sheet?: string };
 type Query = { file?: WakeFile; coordinates: Coordinates | null };
 type CellValue = { address: string; value: string; cached?: boolean };
-type Xml = { tag: SaxesTagNS; children: Xml[]; text: string };
 
 export function excelCellsCommand(config: Config, text: string, privateChat: boolean, repliesToNaomi: boolean): boolean {
   if (!config.openaiModel || !config.openaiExcelDocument || excelCellIntent(text) === null) return false;
@@ -56,137 +48,8 @@ function invalid(): never {
   throw new TypeError("Unsupported workbook");
 }
 
-function parseXml(bytes: Uint8Array, local: string, namespaces: string[]): Xml {
-  const parser = new SaxesParser({ xmlns: true });
-  const stack: Xml[] = [];
-  let root: Xml | undefined;
-  let count = 0;
-  parser.on("doctype", invalid);
-  parser.on("opentag", tag => {
-    if (++count > MAX_XML_NODES || stack.length >= 32) invalid();
-    const node: Xml = { tag, children: [], text: "" };
-    const parent = stack.at(-1);
-    if (parent) parent.children.push(node);
-    else root = node;
-    stack.push(node);
-  });
-  const append = (chunk: string) => {
-    const node = stack.at(-1);
-    if (node) node.text += chunk;
-  };
-  parser.on("text", append);
-  parser.on("cdata", append);
-  parser.on("closetag", () => { stack.pop(); });
-  parser.write(new TextDecoder("utf-8", { fatal: true }).decode(bytes)).close();
-  if (!root || root.tag.local !== local || !namespaces.includes(root.tag.uri)) return invalid();
-  return root;
-}
-
-function children(node: Xml, local: string): Xml[] {
-  return node.children.filter(child => child.tag.local === local && child.tag.uri === node.tag.uri);
-}
-
-function attr(node: Xml, key: string): string | undefined {
-  return node.tag.attributes[key]?.value;
-}
-
-function relationPath(part: string): string {
-  const end = part.lastIndexOf("/") + 1;
-  return part.slice(0, end) + "_rels/" + part.slice(end) + ".rels";
-}
-
-function targetPart(part: string, entry: Xml): string {
-  const target = attr(entry, "Target");
-  if (!target || (attr(entry, "TargetMode") ?? "Internal") !== "Internal" ||
-      !/^[a-z0-9_./-]+$/iu.test(target) || target.startsWith("//")) return invalid();
-  const path = target.startsWith("/") ? [] : part.split("/").slice(0, -1);
-  for (const item of target.replace(/^\//u, "").split("/")) {
-    if (item === ".." && path.length > 0) path.pop();
-    else if (item === ".." || !item) return invalid();
-    else if (item !== ".") path.push(item);
-  }
-  return path.join("/");
-}
-
 function sheetId(sheet: Xml): string | undefined {
   return Object.values(sheet.tag.attributes).find(a => a.local === "id" && OFFICE.includes(a.uri))?.value;
-}
-
-function relation(root: Xml, type: string, id?: string): Xml | undefined {
-  const matches = children(root, "Relationship").filter(node =>
-    OFFICE.some(prefix => attr(node, "Type") === prefix + "/" + type) && (id === undefined || attr(node, "Id") === id));
-  if (matches.length > 1) return invalid();
-  return matches[0];
-}
-
-type ZipEntry = { offset: number; size: number; compressed: number; compression: number; flags: number; name: string };
-
-function inflatePart(data: Uint8Array, expected: number): Uint8Array {
-  const out = new Uint8Array(expected);
-  let written = 0;
-  const stream = new Inflate(chunk => {
-    if (written + chunk.length > expected) return invalid();
-    out.set(chunk, written);
-    written += chunk.length;
-  });
-  // Feed a bounded amount of input before checking actual decompressed output.
-  for (let offset = 0; offset < data.length; offset += 1024) {
-    const next = Math.min(data.length, offset + 1024);
-    stream.push(data.subarray(offset, next), next === data.length);
-  }
-  return written === expected ? out : invalid();
-}
-
-function openArchive(bytes: Uint8Array): (path: string, root: string, ns: string[]) => Xml {
-  if (bytes.length < 22 || bytes.length > EXCEL_CELL_FILE_LIMIT) return invalid();
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const u16 = (offset: number) => view.getUint16(offset, true);
-  const u32 = (offset: number) => view.getUint32(offset, true);
-  const earliestEnd = Math.max(0, bytes.length - 65_557);
-  let end = bytes.length - 22;
-  while (end >= earliestEnd && !(u32(end) === 0x06054b50 && u16(end + 20) === bytes.length - end - 22)) end -= 1;
-  if (end < earliestEnd) return invalid();
-  const count = u16(end + 10);
-  const directory = u32(end + 16);
-  const limit = directory + u32(end + 12);
-  if (count < 1 || count > 2048 || u32(end + 4) !== 0 || u16(end + 8) !== count ||
-      (end >= 20 && u32(end - 20) === 0x07064b50) || limit > end) return invalid();
-
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  const entries = new Map<string, ZipEntry>();
-  let cursor = directory;
-  for (let i = 0; i < count; i += 1) {
-    if (cursor + 46 > limit || u32(cursor) !== 0x02014b50 || u16(cursor + 34) !== 0) return invalid();
-    const nameStart = cursor + 46;
-    const nameEnd = nameStart + u16(cursor + 28);
-    const next = nameEnd + u16(cursor + 30) + u16(cursor + 32);
-    if (nameEnd === nameStart || next > limit) return invalid();
-    const name = decoder.decode(bytes.subarray(nameStart, nameEnd));
-    if (entries.has(name)) return invalid();
-    entries.set(name, { name, offset: u32(cursor + 42), size: u32(cursor + 24), compressed: u32(cursor + 20),
-      compression: u16(cursor + 10), flags: u16(cursor + 8) });
-    cursor = next;
-  }
-  if (cursor !== limit) return invalid();
-
-  let remaining = 8 * 1024 * 1024;
-  return (path, root, namespaces) => {
-    const entry = entries.get(path);
-    if (!entry || entry.size <= 0 || entry.size > MAX_XML_BYTES || entry.size > remaining ||
-        entry.compressed <= 0 || (entry.flags & 0x2041) !== 0) return invalid();
-    const local = entry.offset;
-    if (local + 30 > directory || u32(local) !== 0x04034b50 ||
-        u16(local + 6) !== entry.flags || u16(local + 8) !== entry.compression) return invalid();
-    const nameEnd = local + 30 + u16(local + 26);
-    const dataStart = nameEnd + u16(local + 28);
-    const dataEnd = dataStart + entry.compressed;
-    if (dataEnd > directory || decoder.decode(bytes.subarray(local + 30, nameEnd)) !== entry.name) return invalid();
-    const data = bytes.subarray(dataStart, dataEnd);
-    const part = entry.compression === 8 ? inflatePart(data, entry.size)
-      : entry.compression === 0 && data.length === entry.size ? data : invalid();
-    remaining -= part.length;
-    return parseXml(part, root, namespaces);
-  };
 }
 
 function stringValue(node: Xml): string {
@@ -218,7 +81,8 @@ function columnLetters(column: number): string {
 
 export function readExcelCells(bytes: Uint8Array, query: Coordinates): { sheet: string; cells: CellValue[] } | null {
   try {
-    const read = openArchive(bytes);
+    const archive = openArchive(bytes, EXCEL_CELL_FILE_LIMIT, 8 * 1024 * 1024);
+    const read = (path: string, root: string, ns: string[]) => parseXml(archive.read(path, MAX_XML_BYTES), root, ns);
     const rootRel = relation(read("_rels/.rels", "Relationships", PACKAGE), "officeDocument");
     if (!rootRel) return invalid();
     const workbookPath = targetPart("", rootRel);

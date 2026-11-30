@@ -6,13 +6,14 @@ import { isAllowlisted } from "./allowlist.js";
 import { secretsEqual } from "./crypto.js";
 import { safeErrorMessage } from "./log.js";
 import { runInBackground, type AppDeps } from "./deps.js";
-import { documentRequestLabel } from "./document-request.js";
+import { documentRequestLabel, hasPowerPointEditSource } from "./document-request.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { answerWithOpenAI } from "./openai.js";
 import { WEB_SEARCH_COMMAND, webSearchRequest } from "./web-search.js";
 import { EXCEL_CELLS_COMMAND, excelCellsCommand } from "./excel-cells.js";
 import { EXCEL_DOCUMENT_COMMAND, excelDocumentRequest } from "./excel-document.js";
 import { freshPowerPointRequest, POWERPOINT_DOCUMENT_COMMAND, powerpointDocumentRequest } from "./powerpoint-document.js";
+import { POWERPOINT_EDIT_COMMAND, powerpointEditCommand } from "./powerpoint-edit.js";
 import { WORD_DOCUMENT_COMMAND, wordDocumentRequest } from "./word-document.js";
 import { reservedWorkspaceText, sanitizeWorkspaceReply, WORKSPACE_GITHUB_COMMAND, workspaceChat, workspaceCommand, workspaceHistoryText, workspaceOwner, workspaceQuoted } from "./workspace.js";
 import type { WakeEvent } from "./types.js";
@@ -96,11 +97,14 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
-  const cellsCommand = excelCellsCommand(deps.config, messageText(incoming), incoming.chat.type === "private",
-    isReplyToBot(incoming, deps.config));
   const privateChat = incoming.chat.type === "private";
+  const repliesToThisBot = isReplyToBot(incoming, deps.config);
+  const cellsCommand = excelCellsCommand(deps.config, messageText(incoming), privateChat, repliesToThisBot);
   const allowUnaddressedPowerPoint = privateChat && deps.config.openaiPowerPointDocument;
-  const message = sanitizeWorkspaceReply(incoming, cellsCommand, allowUnaddressedPowerPoint);
+  const allowUnaddressedPowerPointEdit = privateChat && deps.config.openaiPowerPointEdit;
+  const editCommand = powerpointEditCommand(deps.config, incoming);
+  const fileCommand = cellsCommand || editCommand;
+  const message = sanitizeWorkspaceReply(incoming, cellsCommand, allowUnaddressedPowerPoint, deps.config.openaiPowerPointEdit);
   const chatId = String(message.chat.id);
   const sender = senderUser(message);
   const userId = sender ? String(sender.id) : null;
@@ -129,17 +133,21 @@ async function handleClaimedUpdate(
 
   const ownText = message.text ?? "";
   const directCommand = cellsCommand ? EXCEL_CELLS_COMMAND
+    : editCommand ? POWERPOINT_EDIT_COMMAND
     : webSearchRequest(deps.config, ownText, privateChat) ? WEB_SEARCH_COMMAND
     : wordDocumentRequest(deps.config, ownText, privateChat) ? WORD_DOCUMENT_COMMAND
     : excelDocumentRequest(deps.config, ownText, privateChat) ? EXCEL_DOCUMENT_COMMAND
     : powerpointDocumentRequest(deps.config, ownText, privateChat) ? POWERPOINT_DOCUMENT_COMMAND
     : workspaceCommand(deps.config, ownText, privateChat) ? WORKSPACE_GITHUB_COMMAND : null;
   const workCommand = directCommand !== null;
-  if (directCommand === POWERPOINT_DOCUMENT_COMMAND &&
+  if ((directCommand === POWERPOINT_DOCUMENT_COMMAND || editCommand) &&
       (!workspaceOwner(deps.config, userId) || !freshPowerPointRequest(deps.config, message.date, now))) {
     return json(200, { ok: true });
   }
-  if ((!workCommand && (reservedWorkspaceText(messageText(message)) || documentRequestLabel(messageText(message), allowUnaddressedPowerPoint))) ||
+  const labeledDocumentRequest = documentRequestLabel(messageText(message), allowUnaddressedPowerPoint, {
+    allowUnaddressed: allowUnaddressedPowerPointEdit, hasSource: hasPowerPointEditSource(message),
+  });
+  if ((!workCommand && (reservedWorkspaceText(messageText(message)) || labeledDocumentRequest)) ||
       (isForwarded(message) && workspaceHistoryText(messageText(message)))) return json(200, { ok: true });
   const privateWorkspaceOwner = privateChat && workspaceOwner(deps.config, userId) &&
     workspaceChat(deps.config, message.chat.type, chatId, userId);
@@ -170,9 +178,9 @@ async function handleClaimedUpdate(
     deps.log({ event: "update_dropped", reason: "duplicate", update_id: update.update_id });
     return json(200, { ok: true });
   }
-  const commandText = cellsCommand ? messageText(message) : ownText;
-  const commandEntities = cellsCommand && message.text === undefined ? message.caption_entities : message.entities;
-  const commandMessage = cellsCommand ? { ...message, text: commandText, entities: commandEntities } : message;
+  const commandText = fileCommand ? messageText(message) : ownText;
+  const commandEntities = fileCommand && message.text === undefined ? message.caption_entities : message.entities;
+  const commandMessage = fileCommand ? { ...message, text: commandText, entities: commandEntities } : message;
   if (workCommand && (edited || isForwarded(message) || message.via_bot ||
       message.is_from_offline || workspaceQuoted(commandMessage) ||
       (directCommand !== WORKSPACE_GITHUB_COMMAND && commandEntities?.some(entity => entity.type === "code")) ||
@@ -232,9 +240,16 @@ async function handleClaimedUpdate(
     return json(200, { ok: true });
   }
 
+  let wakeMessage = message;
+  if (workCommand && !fileCommand) {
+    wakeMessage = { ...message, reply_to_message: undefined, quote: undefined };
+  } else if (editCommand && message.reply_to_message?.media_group_id) {
+    // The webhook supplies one item from an album, not the complete selection.
+    wakeMessage = { ...message, reply_to_message: { ...message.reply_to_message, document: undefined } };
+  }
   const wake = await buildWakeEvent({
     config: deps.config,
-    message: workCommand && !cellsCommand ? { ...message, reply_to_message: undefined, quote: undefined } : message,
+    message: wakeMessage,
     edited,
     updateId: update.update_id,
     addressedHow: address.how,
