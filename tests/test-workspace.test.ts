@@ -165,3 +165,19 @@ it("does not route a disabled long test to the short runner or the model", async
   expect(app.deps.runTestWorkspace).not.toHaveBeenCalled();
   expect(app.calls).toHaveLength(0);
 });
+
+it("returns the report without repeating progress when the status receipt is ambiguous", async () => {
+  const fetch = createFetchMock(call => {
+    if (call.url.endsWith("/sendMessage")) return new Response(null, { status: 503 });
+    if (call.url.endsWith("/sendDocument")) return Response.json({ ok: true, result: { message_id: 231 } });
+    return defaultResponse(call, 1);
+  });
+  const app = createTestApp({ env, fetchImpl: fetch.fetchImpl });
+  app.deps.runLongTestWorkspace = vi.fn(run);
+  app.deps.enqueueJournal = vi.fn(async () => {});
+  await postUpdate(app.deps, app.tasks, groupUpdate({ text: longText, threadId: 13 }));
+  expect(app.deps.runLongTestWorkspace).toHaveBeenCalledTimes(1);
+  expect(fetch.calls.filter(call => call.url.endsWith("/sendMessage"))).toHaveLength(1);
+  expect(fetch.calls.filter(call => call.url.endsWith("/sendDocument"))).toHaveLength(1);
+  expect(app.deps.enqueueJournal).toHaveBeenCalledTimes(1);
+});

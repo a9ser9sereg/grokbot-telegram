@@ -63,7 +63,9 @@ export async function answerWithOpenAI(deps: AppDeps, wake: WakeEvent): Promise<
     if (!progress.ok) {
       const result = await progress.json() as { error?: string; ambiguous?: boolean };
       if (result.error === "wake_closed" || await wasReset(deps, wake)) return await finishReset(deps, wake);
-      return { ...failed(progress.status, "test_workspace_progress_failed"), ambiguous: result.ambiguous === true };
+      // Telegram may have shown the status despite a lost response. Keep the
+      // promise to send a report and let the progress key prevent a duplicate.
+      if (!result.ambiguous) return failed(progress.status, "test_workspace_progress_failed");
     }
     if (await wasReset(deps, wake)) return await finishReset(deps, wake);
     if (!testWorkspaceWakeAllowed(deps, wake, true)) return failed(0, "test_workspace_rejected");
