@@ -319,6 +319,17 @@ Messages sent as a chat (anonymous group admins, or posts as a channel) carry `s
 
 `OUTBOUND_API_KEY` (at least 32 characters) sends to allowlisted chats outside a wake. Set it only for proactive messages, and keep it with the operator.
 
+### Send a file from Codex to the owner's private chat
+
+Set a distinct `CODEX_FILE_DELIVERY_KEY` of at least 32 characters on the bridge.
+`WAKE_ON_ANY_FROM` must contain exactly one positive Telegram user ID. That
+person must have previously started the chat with the bot. Send with
+`POST /send/file`, the key as a bearer, and the raw file bytes. Pass
+`filename`, an optional `caption` and an `idempotency_key` in the query.
+Omit all recipient, topic, reply, wake, and final parameters. The bridge
+uses the configured owner's private chat. The key cannot call `/send` or
+download files.
+
 ## Configuration
 
 | Variable | Required | Purpose |

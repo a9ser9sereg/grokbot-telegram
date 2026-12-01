@@ -89,6 +89,7 @@ export interface Config {
   bridgeAck: boolean;
   fastGreeting: boolean;
   outboundApiKey: string | null;
+  codexFileDelivery: { key: string; ownerId: string } | null;
   maxBodyBytes: number;
   /** Largest file the bridge downloads from Telegram or uploads to it, in bytes. Telegram's own getFile limit is 20 MB. */
   maxFileBytes: number;
@@ -310,6 +311,14 @@ export function loadConfig(env: EnvSource): Config {
       (openaiModel && readBool(env, "VAULT_JOURNAL_REQUIRED") && wakeOnAnyFrom.size === 0)) {
     problems.push("WAKE_ON_ANY_FROM");
   }
+  const codexKey = readString(env, "CODEX_FILE_DELIVERY_KEY");
+  const [codexOwnerId] = wakeOnAnyFrom;
+  const codexFileDelivery = codexKey.length >= MIN_OUTBOUND_KEY_LENGTH &&
+    codexKey !== outbound && !codexKey.startsWith("v1.") &&
+    rejectedAmbient.length === 0 && wakeOnAnyFrom.size === 1 && codexOwnerId && /^[1-9]\d*$/.test(codexOwnerId)
+    ? { key: codexKey, ownerId: codexOwnerId }
+    : null;
+  if (codexKey && !codexFileDelivery) problems.push("CODEX_FILE_DELIVERY_KEY");
   const vaultRepo = readString(env, "VAULT_GITHUB_REPO");
   const vaultToken = readString(env, "VAULT_GITHUB_TOKEN");
   let driveSandbox: DriveSandboxConfig | null = null;
@@ -378,6 +387,7 @@ export function loadConfig(env: EnvSource): Config {
     bridgeAck: readBool(env, "BRIDGE_ACK"),
     fastGreeting: readBool(env, "FAST_GREETING"),
     outboundApiKey: outbound.length >= MIN_OUTBOUND_KEY_LENGTH ? outbound : null,
+    codexFileDelivery,
     maxBodyBytes: Math.max(1024, readInt(env, "MAX_BODY_BYTES", 1_000_000)),
     maxFileBytes: readBoundedInt(env, "MAX_FILE_BYTES", MAX_FILE_BYTES_LIMIT, 1024, MAX_FILE_BYTES_LIMIT),
     dedupeTtlMs: Math.max(1000, readInt(env, "DEDUPE_TTL_MS", 86_400_000)),
