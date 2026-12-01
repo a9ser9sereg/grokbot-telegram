@@ -6,22 +6,18 @@ import base64
 import getpass
 import json
 import mimetypes
+import os
 import re
+import stat
 import subprocess
 import sys
-import urllib.error
+import tempfile
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from uuid import uuid4
 
 KEYCHAIN_SERVICE = "ru.naomi.codex-file-delivery"
 MAX_FILE_BYTES = 20 * 1024 * 1024
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def load_config():
@@ -57,10 +53,6 @@ def main():
     try:
         if not args.file.is_file():
             raise ValueError("expected a regular file")
-        with args.file.open("rb") as stream:
-            body = stream.read(MAX_FILE_BYTES + 1)
-        if not 16 <= len(body) <= MAX_FILE_BYTES:
-            raise ValueError("file must contain between 16 bytes and 20 MiB")
         endpoint, key = load_config()
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Naomi setup or file error ({type(error).__name__}).", file=sys.stderr)
@@ -72,27 +64,51 @@ def main():
         "idempotency_key": args.request_id,
     })
     mime = mimetypes.guess_type(args.file.name)[0] or "application/octet-stream"
-    request = urllib.request.Request(
-        f"{endpoint}?{query}", data=body, method="POST",
-        headers={"Authorization": f"Bearer {key}", "Content-Type": mime},
-    )
     try:
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=65) as response:
-            result = json.load(response)
-    except urllib.error.HTTPError as error:
-        try:
-            failure = json.loads(error.read(65536))
-        except (ValueError, OSError):
-            failure = {}
-        if not isinstance(failure, dict):
-            failure = {}
-        code = failure.get("error")
-        print(json.dumps({"ok": False, "status": error.code, "error": code,
-                          "ambiguous": failure.get("ambiguous"), "request_id": args.request_id}),
+        with os.fdopen(os.open(args.file, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("expected a regular file")
+            data = stream.read(MAX_FILE_BYTES + 1)
+        if not 16 <= len(data) <= MAX_FILE_BYTES:
+            raise ValueError("file must contain between 16 bytes and 20 MiB")
+        with tempfile.TemporaryFile() as snapshot:
+            snapshot.write(data)
+            snapshot.seek(0)
+            fd = snapshot.fileno()
+            command = [
+                "/usr/bin/curl", "-q", "--silent", "--show-error",
+                "--proto", "=https", "--max-time", "65", "--max-redirs", "0",
+                "--max-filesize", "65536", "--config", "-",
+                "--header", f"Content-Type: {mime}",
+                "--data-binary", f"@/dev/fd/{fd}", "--write-out", "\n%{http_code}",
+                f"{endpoint}?{query}",
+            ]
+            response = subprocess.run(
+                command, input=f'header = "Authorization: Bearer {key}"\n'.encode(),
+                pass_fds=(fd,), capture_output=True, timeout=70,
+            )
+    except (ValueError, FileNotFoundError, PermissionError) as error:
+        print(f"Naomi file error ({type(error).__name__}).", file=sys.stderr)
+        return 2
+    except (OSError, subprocess.SubprocessError):
+        print(json.dumps({"ok": False, "ambiguous": True, "request_id": args.request_id}),
               file=sys.stderr)
         return 1
-    except (OSError, ValueError):
-        print(json.dumps({"ok": False, "ambiguous": True, "request_id": args.request_id}),
+    try:
+        body, raw_status = response.stdout.rsplit(b"\n", 1)
+        status = int(raw_status)
+        result = json.loads(body) if body else {}
+    except (ValueError, UnicodeError):
+        status, result = 0, {}
+    if response.returncode or not 200 <= status < 300:
+        failure = result if isinstance(result, dict) else {}
+        code = failure.get("error")
+        code = code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,60}", code) else None
+        ambiguous = failure.get("ambiguous")
+        if type(ambiguous) is not bool:
+            ambiguous = bool(response.returncode) or status == 0 or status >= 500
+        print(json.dumps({"ok": False, "status": status, "error": code,
+                          "ambiguous": ambiguous, "request_id": args.request_id}),
               file=sys.stderr)
         return 1
     message_ids = result.get("message_ids") if isinstance(result, dict) else None
