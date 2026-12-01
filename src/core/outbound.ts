@@ -151,10 +151,14 @@ function queryFlag(value: string | null): boolean | null | "invalid" {
  * auth, one-final-per-wake rule, idempotency and typing handling are /send's.
  */
 export async function handleSendFile(request: Request, deps: AppDeps): Promise<Response> {
-  const credential = await authenticate(request, deps);
+  const credential = await authenticate(request, deps, { allowCodexFile: true });
   if (!credential.ok) return credential.response;
   const query = new URL(request.url).searchParams;
-  const chatId = normalizeId(query.get("chat_id"));
+  if (credential.kind === "codex_file" &&
+      ["chat_id", "message_thread_id", "reply_to_message_id", "wake_id", "final"].some((key) => query.has(key))) {
+    return json(403, { ok: false, error: "scope" });
+  }
+  const chatId = credential.kind === "codex_file" ? credential.ownerId : normalizeId(query.get("chat_id"));
   const threadId = normalizeOptionalInt(query.get("message_thread_id"));
   const replyTo = normalizeOptionalInt(query.get("reply_to_message_id"));
   const final = queryFlag(query.get("final")) === true;
@@ -190,6 +194,7 @@ export async function handleSendFile(request: Request, deps: AppDeps): Promise<R
 
   return executeSend(deps, {
     auth,
+    codexFile: credential.kind === "codex_file",
     chatId,
     threadId,
     final,
@@ -291,6 +296,7 @@ interface SendPlan {
   disableNotification: boolean | null;
   items: SendItem[];
   active?: () => boolean;
+  codexFile?: boolean;
 }
 
 /**
@@ -305,7 +311,7 @@ async function executeSend(deps: AppDeps, plan: SendPlan): Promise<Response> {
   // One final per wake, and at most one delivery per idempotency_key. Held for the token's life.
   const sendKey = auth.wakeId
     ? final ? `${auth.wakeId}:final` : idempotencyKey ? `${auth.wakeId}:key:${idempotencyKey}` : null
-    : idempotencyKey ? `outbound:${chatId}:${idempotencyKey}` : null;
+    : idempotencyKey ? `${plan.codexFile ? "codex-file" : "outbound"}:${chatId}:${idempotencyKey}` : null;
   const sendTtlMs = auth.wakeId ? Math.max(1000, auth.expiresAtMs - deps.now()) : deps.config.dedupeTtlMs;
   const existing = sendKey ? await deps.store.claimSend(sendKey, deps.now(), sendTtlMs) : null;
   if (existing) return repeatedSend(deps, chatId, auth.wakeId, existing);
@@ -543,12 +549,14 @@ export async function handleTypingStop(request: Request, deps: AppDeps): Promise
 
 type Credential =
   | { ok: true; kind: "token"; claims: ReplyClaims }
-  | { ok: true; kind: "key" };
+  | { ok: true; kind: "key" }
+  | { ok: true; kind: "codex_file"; ownerId: string };
 
 /** Check the bearer before reading the body, so unauthenticated callers cannot make us buffer it. */
 async function authenticate(
   request: Request,
   deps: AppDeps,
+  options: { allowCodexFile?: boolean } = {},
 ): Promise<Credential | { ok: false; response: Response }> {
   const header = request.headers.get("authorization") ?? "";
   const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
@@ -561,6 +569,11 @@ async function authenticate(
       return { ok: false, response: json(401, { ok: false, error: verified.reason }) };
     }
     return { ok: true, kind: "token", claims: verified.claims };
+  }
+
+  const codexFile = deps.config.codexFileDelivery;
+  if (options.allowCodexFile && codexFile && await secretsEqual(codexFile.key, bearer)) {
+    return { ok: true, kind: "codex_file", ownerId: codexFile.ownerId };
   }
 
   if (deps.config.outboundApiKey && await secretsEqual(deps.config.outboundApiKey, bearer)) {
@@ -594,7 +607,7 @@ async function authorize(
       expiresAtMs: claims.exp * 1000, closed };
   }
 
-  if (!isOutboundChatAllowed(chatId, deps.config)) {
+  if (credential.kind === "key" && !isOutboundChatAllowed(chatId, deps.config)) {
     return { ok: false, response: json(403, { ok: false, error: "not_allowlisted" }) };
   }
   return { ok: true, wakeId: null, expiresAtMs: deps.now() + 60_000, closed: false };

@@ -372,6 +372,48 @@ describe("POST /send/file", () => {
     expect(denied.status).toBe(403);
   });
 
+  it("delivers a Codex file only to the configured private owner", async () => {
+    const key = "c".repeat(40);
+    const operatorKey = "o".repeat(40);
+    const app = setup({ env: {
+      CODEX_FILE_DELIVERY_KEY: key, WAKE_ON_ANY_FROM: "42",
+      OUTBOUND_API_KEY: operatorKey, ALLOWLIST_USER_IDS: "42",
+    } });
+    for (const selection of [
+      { chat_id: "-500" }, { chat_id: "42" }, { message_thread_id: "5" },
+      { reply_to_message_id: "1" }, { wake_id: "wake" }, { final: "true" },
+    ] as Record<string, string>[]) {
+      const denied = await upload(app, key, selection);
+      expect(denied.status).toBe(403);
+    }
+    const deniedText = await handleRequest(new Request("https://bridge.example/send", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: "42", text: "not a file" }),
+    }), app.deps);
+    expect(deniedText.status).toBe(401);
+    expect(app.calls.some((call) => call.url.endsWith("/sendDocument"))).toBe(false);
+
+    const query = { filename: "codex.txt", idempotency_key: "codex-1" };
+    const accepted = await upload(app, key, query);
+    expect(accepted.status).toBe(200);
+    expect((await upload(app, key, query)).status).toBe(200);
+    const sent = app.calls.filter((call) => call.url.endsWith("/sendDocument"));
+    expect(sent).toHaveLength(1);
+    expect((sent[0].body as FormData).get("chat_id")).toBe("42");
+    expect((sent[0].body as FormData).has("message_thread_id")).toBe(false);
+    const operator = await upload(app, operatorKey, { ...query, chat_id: "42", filename: "operator.txt" });
+    expect(operator.status).toBe(200);
+    expect(app.calls.filter((call) => call.url.endsWith("/sendDocument"))).toHaveLength(2);
+  });
+
+  it.each(["", "-500", "42,43", "42,garbage"])("disables the Codex key without one valid positive owner (%s)", async (owners) => {
+    const key = "c".repeat(40);
+    const app = setup({ env: { CODEX_FILE_DELIVERY_KEY: key, WAKE_ON_ANY_FROM: owners } });
+    expect((await upload(app, key, { filename: "codex.txt" })).status).toBe(401);
+    expect(app.calls.some((call) => call.url.endsWith("/sendDocument"))).toBe(false);
+  });
+
   it("enforces the size cap by header and while streaming, and rejects empty files and long captions", async () => {
     const app = setup({ env: { MAX_FILE_BYTES: "1024" } });
     const wake = await wakeWithDoc(app);
