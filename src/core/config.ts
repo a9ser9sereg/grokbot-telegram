@@ -20,6 +20,7 @@ export interface Config {
   telegramBotId: string | null;
   openaiModel: string;
   openaiApiKey: string;
+  mailStatusUrl: string;
   openaiWebSearch: boolean;
   openaiWordDocument: boolean;
   openaiExcelDocument: boolean;
@@ -343,6 +344,7 @@ export function loadConfig(env: EnvSource): Config {
     telegramBotId: /^\d+$/.test(botId) ? botId : null,
     openaiModel,
     openaiApiKey: readString(env, "OPENAI_API_KEY"),
+    mailStatusUrl: readString(env, "NAOMI_MAIL_STATUS_URL"),
     openaiWebSearch: readBool(env, "OPENAI_WEB_SEARCH"),
     openaiWordDocument: readBool(env, "OPENAI_WORD_DOCUMENT"),
     openaiExcelDocument: readBool(env, "OPENAI_EXCEL_DOCUMENT"),

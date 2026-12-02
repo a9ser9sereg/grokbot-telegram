@@ -9,6 +9,7 @@ import { runInBackground, type AppDeps } from "./deps.js";
 import { documentRequestLabel, hasPowerPointEditSource } from "./document-request.js";
 import { forwardToGrok, type ForwardResult } from "./grok.js";
 import { driveSandboxAllowed, DRIVE_SANDBOX_COMMAND } from "./drive-sandbox.js";
+import { mailStatusRequest, mailStatusText } from "./mail-status.js";
 import { LONG_TEST_WORKSPACE_COMMAND, TEST_WORKSPACE_COMMAND, testWorkspaceAllowed } from "./test-workspace.js";
 import { driveSandboxIntent, longTestWorkspaceIntent, testWorkspaceIntent, workspaceAddress } from "./workspace-language.js";
 import { answerWithOpenAI } from "./openai.js";
@@ -135,6 +136,15 @@ async function handleClaimedUpdate(
   }
 
   const ownText = message.text ?? "";
+  if (deps.config.mailStatusUrl && mailStatusRequest(ownText)) {
+    if (!duplicate && privateChat && userId === chatId && !message.sender_chat &&
+        workspaceOwner(deps.config, userId) && !edited && !isForwarded(message) && !message.via_bot &&
+        !message.is_from_offline && !workspaceQuoted(message)) {
+      const status = await mailStatusText(deps);
+      await deps.telegram.sendMessage({ chat_id: chatId, text: status, reply_to_message_id: message.message_id });
+    }
+    return json(200, { ok: true });
+  }
   const driveIntent = driveSandboxIntent(cleanText(ownText));
   if (driveIntent && !driveSandboxAllowed(deps.config, message.chat.type, chatId, userId, workspaceAddress(ownText).addressee)) {
     return json(200, { ok: true });
