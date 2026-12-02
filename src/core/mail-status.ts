@@ -52,7 +52,7 @@ export async function mailStatusText(deps: AppDeps): Promise<string> {
       if (!owner || !deputy || !Number.isSafeInteger(group.both) || group.both < 0 ||
           group.both > Math.min(owner.attached, deputy.attached)) return unavailable;
       const line = (who: string, value: Counts) =>
-        `${who} — почтовый сервер принял: ${value.accepted}, ЗОС во вложении: ${value.attached}, ждут отправки: ${value.pending}, ошибки: ${value.failed}, отменено: ${value.stopped}.`;
+        `${who} — почтовый сервер принял: ${value.accepted}, ЗОС во вложении: ${value.attached}, без итогового статуса: ${value.pending}, ошибки: ${value.failed}, отменено: ${value.stopped}.`;
       sections.push([
         `Срок наступил ${group.due.split("-").reverse().join(".")}. Оба письма с ЗОС приняты по ${group.both} делам.`,
         line("Тебе", owner),
