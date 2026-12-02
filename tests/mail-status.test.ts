@@ -3,9 +3,10 @@ import { createFetchMock, createTestApp, defaultResponse, dmUpdate, postUpdate, 
 
 const url = "https://storage.yandexcloud.net/example/egis/node/zos/delivery-status.json?X-Amz-Signature=synthetic";
 const env = testEnv({ WAKE_ON_ANY_FROM: "42", NAOMI_MAIL_STATUS_URL: url });
-const fixture = { v: 1, due: "2026-12-03",
-  owner: { accepted: 1, attached: 1, pending: 0, failed: 0 },
-  deputy: { accepted: 0, attached: 0, pending: 1, failed: 0 } };
+const group = { due: "2026-12-03", both: 0,
+  owner: { accepted: 1, attached: 1, pending: 0, failed: 0, stopped: 0 },
+  deputy: { accepted: 0, attached: 0, pending: 1, failed: 0, stopped: 0 } };
+const fixture = { v: 1, groups: [group] };
 
 describe("private mail status", () => {
   it("reads only the configured aggregate and sends it once without OpenAI", async () => {
@@ -31,7 +32,7 @@ describe("private mail status", () => {
 
   it("does not present malformed data or signed URL details", async () => {
     const mock = createFetchMock(call => call.url === url
-      ? Response.json({ ...fixture, owner: { accepted: 0, attached: 2, failed: 0, pending: 0 } })
+      ? Response.json({ ...fixture, groups: [{ ...group, both: 2 }] })
       : defaultResponse(call, 1));
     const { deps, tasks } = createTestApp({ env, fetchImpl: mock.fetchImpl });
     await postUpdate(deps, tasks, dmUpdate("статус рассылки ЗОС"));
