@@ -1,4 +1,4 @@
-# Security review: grokbot-telegram
+# Security review: grokbot-telegram bridge
 
 Branch `security-review`, cut from `main` at `e4067a6`. Reviewed and fixed 2026-10-08. Nothing was pushed, deployed, or sent to Telegram, Cloudflare, Vercel, or GitHub.
 
