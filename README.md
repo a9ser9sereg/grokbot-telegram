@@ -1,6 +1,6 @@
 # grokbot-telegram
 
-Connect a Grok Bot assistant to Telegram. People message the bot in a direct chat, or in a group by mentioning it, sending a command, replying to it, or saying its name.
+Connect a Grok Bot assistant to Telegram using the bridge. People message the bot in a direct chat, or in a group by mentioning it, sending a command, replying to it, or saying its name.
 
 ```text
 Read https://github.com/jexmarc/grokbot-telegram and walk me through setting you up to connect with me on Telegram.
