@@ -217,6 +217,10 @@ describe("node adapter", () => {
     try {
       const health = await fetch(`${server.url}/healthz`);
       expect(health.status).toBe(200);
+      const head = await fetch(`${server.url}/healthz`, { method: "HEAD" });
+      expect(head.status).toBe(health.status);
+      expect(head.headers.get("content-type")).toBe(health.headers.get("content-type"));
+      expect(await head.text()).toBe("");
       const denied = await fetch(`${server.url}/webhook`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "nope" },

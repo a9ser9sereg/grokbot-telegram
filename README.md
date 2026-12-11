@@ -13,7 +13,7 @@ Read https://github.com/jexmarc/grokbot-telegram and walk me through setting you
 - One host. Cloudflare Workers, Vercel, or Node (Fly.io, Railway, Render, or a VPS).
 - A checkout of this repo.
 
-Other settings have defaults (see [Configuration](#configuration)). Setup is complete when `GET /healthz` returns `"ready": true` and an empty `problems` list.
+Other settings have defaults (see [Configuration](#configuration)). Setup is complete when `GET /healthz` returns `"ready": true` and an empty `problems` list. For a status-only probe, `HEAD /healthz` returns the same status and Content-Type with an empty body.
 
 ### For agents
 

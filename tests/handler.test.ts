@@ -394,5 +394,9 @@ describe("health", () => {
     expect(body.ready).toBe(true);
     expect(body.configured.allowlist).toBe(true);
     expect(JSON.stringify(body)).not.toContain("webhook-secret-value");
+    const head = await handleRequest(new Request("https://bridge.example/healthz", { method: "HEAD" }), app.deps);
+    expect(head.status).toBe(response.status);
+    expect([...head.headers]).toEqual([...response.headers]);
+    expect(head.body).toBeNull();
   });
 });
